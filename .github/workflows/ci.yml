@@ -39,17 +39,6 @@ jobs:
           npm install
           npm run build
 
-      - name: Install D1 gateway dependencies
-        working-directory: cloudflare_worker
-        run: npm ci
-
-      - name: Check D1 gateway
-        working-directory: cloudflare_worker
-        run: |
-          npm run typecheck
-          npm test
-          npx wrangler d1 migrations apply xray-audit-ci --local --config wrangler.ci.jsonc
-
       - name: Docs sensitivity gate
         run: |
           if rg -n "\b[[:alnum:].-]+\.xyz\b" docs; then

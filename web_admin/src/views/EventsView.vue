@@ -24,7 +24,7 @@
         </el-select>
       </div>
       <div class="toolbar">
-        <el-button type="primary" :loading="loading" @click="fetchRows">Search</el-button>
+        <el-button type="primary" :loading="loading" @click="search">Search</el-button>
         <el-button @click="resetFilters">Reset</el-button>
         <el-button @click="exportCsv">Export CSV</el-button>
         <el-switch v-model="autoRefresh" inline-prompt active-text="Auto 15s" inactive-text="Manual" />
@@ -89,42 +89,53 @@ const page = ref(1);
 const pageSize = ref(50);
 const geoMap = ref<Record<string, string>>({});
 let timer: number | undefined;
+let requestId = 0;
+let submittedRange = timeRange.value;
+let submittedFilters = { ...filters };
 const defaultWindowSeconds = 3600;
-
-function shiftRangeToNow(): void {
-  timeRange.value = shiftPickerRangeToNow(timeRange.value, defaultWindowSeconds);
-}
 
 async function fetchRows(alignRangeToNow = false) {
   if (alignRangeToNow) {
-    shiftRangeToNow();
+    if (loading.value) return;
+    submittedRange = shiftPickerRangeToNow(submittedRange, defaultWindowSeconds);
+    timeRange.value = submittedRange;
   }
-  if (!timeRange.value || timeRange.value.length !== 2) {
-    ElMessage.error("Time range is required");
-    return;
-  }
+  const id = ++requestId;
   loading.value = true;
   try {
-    const [from, to] = pickerRangeToUtcIso(timeRange.value);
+    const [from, to] = pickerRangeToUtcIso(submittedRange);
     const data = await queryEvents({
       from,
       to,
       page: page.value,
       page_size: pageSize.value,
-      email: filters.email || undefined,
-      dest_host: filters.destHost || undefined,
-      status: filters.status || undefined,
-      detour: filters.detour || undefined,
-      is_domain: filters.isDomain,
+      email: submittedFilters.email || undefined,
+      dest_host: submittedFilters.destHost || undefined,
+      status: submittedFilters.status || undefined,
+      detour: submittedFilters.detour || undefined,
+      is_domain: submittedFilters.isDomain,
     });
+    if (id !== requestId) return;
     rows.value = data.items;
+    geoMap.value = {};
     total.value = data.total;
-    await hydrateGeo(data.items);
+    await hydrateGeo(data.items, id);
   } catch (error) {
-    ElMessage.error("Failed to query events");
+    if (id === requestId) ElMessage.error("Failed to query events");
   } finally {
-    loading.value = false;
+    if (id === requestId) loading.value = false;
   }
+}
+
+function search() {
+  if (!timeRange.value || timeRange.value.length !== 2) {
+    ElMessage.error("Time range is required");
+    return;
+  }
+  submittedRange = [...timeRange.value];
+  submittedFilters = { ...filters };
+  page.value = 1;
+  fetchRows();
 }
 
 function resetFilters() {
@@ -134,8 +145,7 @@ function resetFilters() {
   filters.status = "";
   filters.detour = "";
   filters.isDomain = undefined;
-  page.value = 1;
-  fetchRows();
+  search();
 }
 
 function onPageChange(nextPage: number) {
@@ -182,7 +192,7 @@ function exportCsv() {
   URL.revokeObjectURL(url);
 }
 
-async function hydrateGeo(items: AccessEventRow[]) {
+async function hydrateGeo(items: AccessEventRow[], id: number) {
   const ips = Array.from(new Set(items.map((row) => parseSourceIp(row.src)).filter((v) => Boolean(v))));
   if (ips.length === 0) {
     geoMap.value = {};
@@ -194,9 +204,9 @@ async function hydrateGeo(items: AccessEventRow[]) {
     for (const [ip, item] of Object.entries(geo)) {
       mapped[ip] = item.label || item.addr || "unknown";
     }
-    geoMap.value = mapped;
+    if (id === requestId) geoMap.value = mapped;
   } catch (error) {
-    geoMap.value = {};
+    if (id === requestId) geoMap.value = {};
   }
 }
 
@@ -239,6 +249,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  requestId++;
   stopAutoRefresh();
 });
 </script>

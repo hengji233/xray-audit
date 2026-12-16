@@ -81,7 +81,6 @@
           <el-radio-group v-model="storageBackend">
             <el-radio-button value="memory">Memory</el-radio-button>
             <el-radio-button value="mysql">MySQL</el-radio-button>
-            <el-radio-button value="d1">D1</el-radio-button>
           </el-radio-group>
         </el-form-item>
 
@@ -112,34 +111,6 @@
               show-password
               autocomplete="new-password"
               placeholder="Leave blank to keep the current password"
-            />
-          </el-form-item>
-        </div>
-
-        <div v-else-if="storageBackend === 'd1'" class="storage-fields">
-          <el-form-item label="Gateway URL" class="wide-field">
-            <el-input v-model="storageForm.d1_gateway_url" placeholder="https://..." />
-          </el-form-item>
-          <el-form-item label="Timeout (seconds)">
-            <el-input-number v-model="storageForm.d1_timeout_seconds" :min="1" controls-position="right" />
-          </el-form-item>
-          <el-form-item label="Batch size">
-            <el-input-number v-model="storageForm.d1_batch_size" :min="1" controls-position="right" />
-          </el-form-item>
-          <el-form-item label="Max retries">
-            <el-input-number v-model="storageForm.d1_max_retries" :min="0" controls-position="right" />
-          </el-form-item>
-          <el-form-item class="wide-field">
-            <template #label>
-              Gateway token
-              <el-tag v-if="storageForm.d1_gateway_token_configured" type="success" size="small" effect="plain">Configured</el-tag>
-            </template>
-            <el-input
-              v-model="storageSecrets.d1_gateway_token"
-              type="password"
-              show-password
-              autocomplete="new-password"
-              placeholder="Leave blank to keep the current token"
             />
           </el-form-item>
         </div>
@@ -292,14 +263,9 @@ const storageForm = reactive<StorageConnectionConfig>({
   mysql_user: "",
   mysql_db: "",
   mysql_charset: "utf8mb4",
-  d1_gateway_url: "",
-  d1_timeout_seconds: 10,
-  d1_batch_size: 100,
-  d1_max_retries: 3,
   mysql_password_configured: false,
-  d1_gateway_token_configured: false,
 });
-const storageSecrets = reactive({ mysql_password: "", d1_gateway_token: "" });
+const storageSecrets = reactive({ mysql_password: "" });
 
 const storageStatusText = computed(() => formatStatusValue(storageStatus.value.status ?? storageConfig.value?.status));
 const storageStatusEntries = computed(() => {
@@ -395,7 +361,6 @@ function applyStorageConfig(data: StorageConfigResponse) {
   storageBackend.value = data.pending_backend || data.active_backend;
   Object.assign(storageForm, data.config);
   storageSecrets.mysql_password = "";
-  storageSecrets.d1_gateway_token = "";
 }
 
 function storagePayload(): StorageConfigPayload {
@@ -410,16 +375,6 @@ function storagePayload(): StorageConfigPayload {
     });
     if (storageSecrets.mysql_password) {
       config.mysql_password = storageSecrets.mysql_password;
-    }
-  } else if (storageBackend.value === "d1") {
-    Object.assign(config, {
-      d1_gateway_url: storageForm.d1_gateway_url,
-      d1_timeout_seconds: storageForm.d1_timeout_seconds,
-      d1_batch_size: storageForm.d1_batch_size,
-      d1_max_retries: storageForm.d1_max_retries,
-    });
-    if (storageSecrets.d1_gateway_token) {
-      config.d1_gateway_token = storageSecrets.d1_gateway_token;
     }
   }
   return { backend: storageBackend.value, config };

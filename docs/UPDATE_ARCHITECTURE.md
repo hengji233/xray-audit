@@ -13,11 +13,16 @@ sudo ./scripts/install.sh --version vNEXT --unattended
 
 The installer verifies remote artifacts, prepares the new release before
 changing `current`, preserves existing secrets, atomically switches the link,
-restarts systemd, and polls the health endpoint for up to 30 seconds.
+restarts systemd, and polls for readiness. The installer holds a service-wide
+`flock` lock from configuration discovery through completion or rollback.
+New releases use a dedicated authenticated readiness endpoint, including when
+anonymous health checks are disabled. Older releases require an anonymously
+accessible health endpoint for automatic startup verification.
 
 Existing configuration is preserved unless the corresponding command-line option
-is supplied. A release without its completion marker is rejected; inspect and
-remove an incomplete release directory before retrying. A failed switch restores
+is supplied. If release preparation fails, the installer removes the incomplete
+directory it created. For a pre-existing directory without its completion marker,
+inspect and remove it before retrying. A failed switch restores
 the previous environment, systemd unit and release link and reloads systemd.
 
 ## Failure And Rollback
@@ -42,7 +47,7 @@ curl -fsS http://127.0.0.1:8088/api/v1/health
 
 Do not mutate an existing release venv. Do not remove the previous known-good
 release until the new version has passed operational observation. The local
-control database schema must remain backward compatible. MySQL and D1 schema
+control database schema must remain backward compatible. MySQL schema
 migrations require their own backup and forward-compatible rollback procedure.
 
 ## Release Assets

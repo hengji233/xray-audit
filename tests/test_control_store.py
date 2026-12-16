@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from xray_audit.config import Settings
 from xray_audit.control_store import ControlStore
+from xray_audit.storage_factory import create_ingestor
 from xray_audit.storage_manager import StorageManager
 
 
@@ -51,6 +54,42 @@ def test_default_storage_manager_uses_non_persistent_memory(tmp_path) -> None:
     assert status["active_backend"] == "memory"
     assert status["memory"]["persistent"] is False
     assert status["memory"]["data_lost_on_restart"] is True
+
+
+def test_removed_d1_backend_in_environment_stops_startup(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AUDIT_STORAGE_BACKEND", "d1")
+    monkeypatch.setenv("AUDIT_D1_TIMEOUT_SECONDS", "obsolete-value")
+    settings = replace(_settings(tmp_path), storage_backend=Settings.from_env().storage_backend)
+    with pytest.raises(ValueError, match="Cloudflare D1 support was removed"):
+        StorageManager(settings)
+    with pytest.raises(ValueError, match="Cloudflare D1 support was removed"):
+        create_ingestor(settings)
+
+
+def test_saved_active_d1_backend_stops_startup(tmp_path) -> None:
+    settings = _settings(tmp_path)
+    store = ControlStore(settings)
+    store.save_storage_config("d1", {}, {"d1_gateway_token": "saved-token"})
+    store.mark_storage_active("d1")
+
+    with pytest.raises(ValueError, match="Cloudflare D1 support was removed"):
+        StorageManager(settings)
+    assert store.load_storage_config()["active_backend"] == "d1"
+
+
+def test_pending_d1_is_hidden_without_changing_saved_data(tmp_path) -> None:
+    settings = _settings(tmp_path)
+    store = ControlStore(settings)
+    store.save_storage_config("d1", {"d1_gateway_url": "https://example.test"}, {"d1_gateway_token": "saved-token"})
+
+    manager = StorageManager(settings)
+    public = manager.public_config()
+    assert public["active_backend"] == "memory"
+    assert public["pending_backend"] is None
+    assert public["status"] == "active"
+    assert all(not key.startswith("d1_") for key in public["config"])
+    assert store.load_storage_config()["pending_backend"] == "d1"
+    assert store.load_storage_config()["secrets"]["d1_gateway_token"] == "saved-token"
 
 
 def test_collector_cursor_persists_without_persisting_audit_events(tmp_path) -> None:

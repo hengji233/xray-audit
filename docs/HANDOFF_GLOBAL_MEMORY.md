@@ -2,7 +2,7 @@
 
 ## Snapshot Baseline
 - Last updated (UTC): 2026-07-24T00:00:00Z
-- Scope: standalone Xray audit stack (default memory; optional MySQL, Cloudflare D1, Redis; Vue3)
+- Scope: standalone Xray audit stack (default memory; optional MySQL and Redis; Vue3)
 - Canonical repository: `hengji233/xray-audit`
 - Core goal: user-level access/error audit with near-real-time dashboard and searchable history
 - Deployment topology: reverse proxy -> one FastAPI service with embedded collector (`127.0.0.1:8088`) -> selected storage
@@ -18,7 +18,7 @@
 - `xray_audit.collector_runner`
   - tails Xray access/error logs
   - parses structured events
-  - persists to MySQL or to D1 through the authenticated Worker gateway
+  - persists to MySQL when configured
   - updates Redis near-realtime aggregates
   - executes retention cleanup
 - `xray_audit.run_api` (FastAPI)
@@ -29,10 +29,6 @@
 - `web_admin` (Vue3 + TS)
   - pages: Overview / Events / Errors / Users / Settings / System / Login
   - uses relative `/api/v1/*` paths for reverse-proxy compatibility
-- `cloudflare_worker` (TypeScript Worker)
-  - exposes allowlisted storage operations; it does not expose arbitrary SQL
-  - authenticates storage requests with `GATEWAY_TOKEN`
-  - applies schema changes from `cloudflare_worker/migrations` with Wrangler
 
 ## Runtime Data Model
 - Access pipeline:
@@ -92,20 +88,14 @@
   - `cd web_admin && npm install && npm run build`
 - Docker deployment:
   - `cd docker && docker compose up -d`
-- D1 deployment:
-  - see `docs/D1_DEPLOYMENT.md`
-- MySQL to D1 migration:
-  - see `docs/MYSQL_TO_D1_MIGRATION.md`
 
 ## Known Risks And Gotchas
 - Memory audit events are intentionally process-local and disappear on restart; only control-plane state persists locally.
-- MySQL/D1 activation tests connectivity but does not yet apply schema migrations automatically.
+- MySQL activation tests connectivity but does not yet apply schema migrations automatically.
 - Under extreme load, Xray logging may drop lines.
 - If disk usage reaches 100%, Redis persistence can fail and block writes.
 - If collector is not managed by systemd/compose restart policy, crashes can stop ingestion.
 - Cloudflare/browser cache can delay `index.html` updates.
-- D1 databases are single-threaded and constrained to 10 GB paid or 500 MB free; retention and bounded queries are operational requirements.
-- Redis remains optional cache/aggregation infrastructure and is not replaced by D1.
 
 ## Conventions
 - Time handling:

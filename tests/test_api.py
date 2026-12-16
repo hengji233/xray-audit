@@ -7,6 +7,45 @@ from fastapi.testclient import TestClient
 import xray_audit.api as api_module
 
 
+def test_management_routes_require_frontend_only_with_auth(tmp_path, monkeypatch):
+    frontend = tmp_path / "frontend"
+    dashboard = tmp_path / "dashboard"
+    frontend.mkdir()
+    dashboard.mkdir()
+    (dashboard / "index.html").write_text("built-in dashboard")
+    monkeypatch.setattr(api_module, "_frontend_dist_dir", frontend)
+    monkeypatch.setattr(api_module, "_dashboard_dir", dashboard)
+    monkeypatch.setattr(api_module, "settings", replace(api_module.settings, auth_enabled=True))
+    client = TestClient(api_module.app)
+
+    for path in ("/", "/login", "/events"):
+        response = client.get(path)
+        assert response.status_code == 503
+        assert "npm run build" in response.text
+    assert client.get("/api/v1/auth/me").status_code != 503
+
+    (frontend / "index.html").write_text("Vue frontend")
+    assert client.get("/login").text == "Vue frontend"
+    (frontend / "index.html").unlink()
+    monkeypatch.setattr(api_module, "settings", replace(api_module.settings, auth_enabled=False))
+    assert client.get("/").text == "built-in dashboard"
+
+
+def test_installer_readiness_preserves_health_auth(monkeypatch):
+    monkeypatch.setattr(api_module, "settings", replace(
+        api_module.settings, auth_enabled=True, auth_allow_anonymous_health=False
+    ))
+    monkeypatch.setattr(api_module, "_health_snapshot", lambda: {})
+    monkeypatch.setenv("AUDIT_INSTALLER_READINESS_TOKEN", "test-token")
+    client = TestClient(api_module.app)
+    headers = {"X-Audit-Installer-Token": "test-token"}
+    assert client.get("/internal/installer-readiness").status_code == 404
+    assert client.get("/internal/installer-readiness", headers=headers).status_code == 204
+    assert client.get("/api/v1/health", headers=headers).status_code == 401
+    monkeypatch.delenv("AUDIT_INSTALLER_READINESS_TOKEN")
+    assert client.get("/internal/installer-readiness", headers=headers).status_code == 404
+
+
 class _StubRedisCache:
     enabled = False
 
@@ -250,6 +289,21 @@ def test_memory_storage_connection_test_is_available_without_sql() -> None:
     response = client.post("/api/v1/storage/test", json={"backend": "memory", "config": {}})
     assert response.status_code == 200
     assert response.json()["success"] is True
+
+
+def test_storage_api_rejects_removed_d1_backend_and_fields() -> None:
+    client = _client()
+    for method, action in (("PUT", "config"), ("POST", "test"), ("POST", "activate")):
+        response = client.request(
+            method, f"/api/v1/storage/{action}", json={"backend": "d1", "config": {}}
+        )
+        assert response.status_code == 422
+
+    response = client.put(
+        "/api/v1/storage/config",
+        json={"backend": "memory", "config": {"d1_gateway_url": "https://example.test"}},
+    )
+    assert response.status_code == 400
 
 
 def test_log_file_status_reports_readability(tmp_path, monkeypatch) -> None:

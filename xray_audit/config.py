@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+INSTALLER_READINESS_PATH = "/internal/installer-readiness"
+
 
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
@@ -109,11 +111,6 @@ class Settings:
     memory_max_access_events: int = 1000
     memory_max_error_events: int = 200
     memory_max_dns_events: int = 200
-    d1_gateway_url: str = ""
-    d1_gateway_token: str = ""
-    d1_timeout_seconds: float = 10.0
-    d1_batch_size: int = 50
-    d1_max_retries: int = 3
 
     @staticmethod
     def from_env() -> "Settings":
@@ -149,11 +146,6 @@ class Settings:
             memory_max_access_events=int(os.getenv("AUDIT_MEMORY_MAX_ACCESS_EVENTS", "1000")),
             memory_max_error_events=int(os.getenv("AUDIT_MEMORY_MAX_ERROR_EVENTS", "200")),
             memory_max_dns_events=int(os.getenv("AUDIT_MEMORY_MAX_DNS_EVENTS", "200")),
-            d1_gateway_url=os.getenv("AUDIT_D1_GATEWAY_URL", "").strip(),
-            d1_gateway_token=os.getenv("AUDIT_D1_GATEWAY_TOKEN", "").strip(),
-            d1_timeout_seconds=float(os.getenv("AUDIT_D1_TIMEOUT_SECONDS", "10")),
-            d1_batch_size=int(os.getenv("AUDIT_D1_BATCH_SIZE", "50")),
-            d1_max_retries=int(os.getenv("AUDIT_D1_MAX_RETRIES", "3")),
             redis_url=os.getenv("AUDIT_REDIS_URL", "redis://127.0.0.1:6379/0"),
             redis_enabled=_env_bool("AUDIT_REDIS_ENABLED", False),
             api_host=os.getenv("AUDIT_API_HOST", "127.0.0.1"),

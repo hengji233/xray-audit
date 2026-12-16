@@ -22,11 +22,18 @@ run schema migrations automatically. Version 0.2.0 uses one compact
 `audit_access_events` table, stores no raw log text, and defaults to 30-day
 retention. DNS, unknown, and error events are never written to MySQL.
 
-## Cloudflare D1
-D1 is accessed only through the authenticated Worker gateway. It uses the same
-access-only contract as MySQL. Operators deploy
-the Worker and migrations separately, then configure gateway URL and token.
-See `D1_DEPLOYMENT.md` and `MYSQL_TO_D1_MIGRATION.md`.
+## Upgrading from D1
+
+Before upgrading a deployment using D1, export any history you need from
+Cloudflare and keep the export separately. On the previous app release, switch
+the active backend to MySQL or memory and verify ingestion. Update
+AUDIT_STORAGE_BACKEND in the deployment environment as well, including for any
+standalone collector. Remove the old gateway environment variables after the
+switch. The backend switch does not import historical events into MySQL.
+
+The new release refuses to start with D1 as the effective active backend. A
+pending D1 configuration is ignored. The upgrade does not modify the remote
+Worker or database.
 
 ## Redis
 Redis is an optional cache and realtime aggregation dependency, not the source

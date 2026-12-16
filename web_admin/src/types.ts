@@ -15,7 +15,7 @@ export interface AccessEventRow {
 
 export interface HealthResponse {
   node_id: string;
-  storage_backend: "mysql" | "d1" | string;
+  storage_backend: "mysql" | string;
   collector_embedded: boolean;
   log_path: string;
   error_log_path?: string;
@@ -149,7 +149,7 @@ export interface RuntimeConfigHistoryItem {
   changed_at: string;
 }
 
-export type StorageBackend = "memory" | "mysql" | "d1";
+export type StorageBackend = "memory" | "mysql";
 
 export interface StorageConnectionConfig {
   mysql_host: string;
@@ -158,13 +158,7 @@ export interface StorageConnectionConfig {
   mysql_db: string;
   mysql_charset: string;
   mysql_password?: string;
-  d1_gateway_url: string;
-  d1_timeout_seconds: number;
-  d1_batch_size: number;
-  d1_max_retries: number;
-  d1_gateway_token?: string;
   mysql_password_configured: boolean;
-  d1_gateway_token_configured: boolean;
 }
 
 export interface StorageConfigPayload {

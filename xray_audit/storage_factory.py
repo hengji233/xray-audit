@@ -3,9 +3,19 @@ from __future__ import annotations
 from typing import Protocol
 
 from .config import Settings
-from .d1_storage import D1Ingestor, D1QueryService
 from .memory_storage import MemoryStorage
 from .storage import AuditQueryService, MySQLIngestor
+
+
+def check_storage_backend(value: str) -> str:
+    backend = value.strip().lower()
+    if backend == "d1":
+        raise ValueError(
+            "Cloudflare D1 support was removed. Use the previous release to export data "
+            "and switch to MySQL or memory before upgrading."
+        )
+    return backend
+
 
 _memory_instances: dict[int, MemoryStorage] = {}
 
@@ -22,23 +32,19 @@ class QueryService(Protocol):
     pass
 
 
-def create_ingestor(settings: Settings) -> MySQLIngestor | D1Ingestor | MemoryStorage:
-    backend = settings.storage_backend.strip().lower()
+def create_ingestor(settings: Settings) -> MySQLIngestor | MemoryStorage:
+    backend = check_storage_backend(settings.storage_backend)
     if backend == "mysql":
         return MySQLIngestor(settings)
-    if backend == "d1":
-        return D1Ingestor(settings)
     if backend == "memory":
         return _memory_storage(settings)
     raise ValueError(f"unsupported storage backend: {settings.storage_backend}")
 
 
-def create_query_service(settings: Settings) -> AuditQueryService | D1QueryService | MemoryStorage:
-    backend = settings.storage_backend.strip().lower()
+def create_query_service(settings: Settings) -> AuditQueryService | MemoryStorage:
+    backend = check_storage_backend(settings.storage_backend)
     if backend == "mysql":
         return AuditQueryService(settings)
-    if backend == "d1":
-        return D1QueryService(settings)
     if backend == "memory":
         return _memory_storage(settings)
     raise ValueError(f"unsupported storage backend: {settings.storage_backend}")

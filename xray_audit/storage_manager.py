@@ -8,7 +8,7 @@ from typing import Any, Dict
 from .config import Settings
 from .control_store import ControlStore
 from .memory_storage import MemoryStorage
-from .storage_factory import create_storage_pair
+from .storage_factory import check_storage_backend, create_storage_pair
 
 logger = logging.getLogger(__name__)
 MYSQL_RETRY_SECONDS = 5
@@ -154,28 +154,23 @@ class StorageManager:
     def _settings_for_initial_backend(self, settings: Settings) -> Settings:
         saved = self.control.load_storage_config()
         backend = saved["active_backend"] if saved["exists"] else settings.storage_backend
-        if backend not in {"memory", "mysql", "d1"}:
+        backend = check_storage_backend(backend)
+        if backend not in {"memory", "mysql"}:
             backend = "memory"
         if backend == "memory":
             return replace(settings, storage_backend="memory")
-        try:
-            return self._candidate_settings(backend, saved["config"], saved["secrets"])
-        except Exception:
-            return replace(settings, storage_backend="memory")
+        return self._candidate_settings(backend, saved["config"], saved["secrets"])
 
     def _candidate_settings(self, backend: str, config: Dict[str, Any], secrets: Dict[str, str]) -> Settings:
-        if backend not in {"memory", "mysql", "d1"}:
-            raise ValueError("backend must be memory, mysql, or d1")
+        if backend not in {"memory", "mysql"}:
+            raise ValueError("backend must be memory or mysql")
         values: Dict[str, Any] = {"storage_backend": backend}
         allowed = {
             "mysql_host", "mysql_port", "mysql_user", "mysql_db", "mysql_charset",
-            "d1_gateway_url", "d1_timeout_seconds", "d1_batch_size", "d1_max_retries",
         }
         values.update({key: value for key, value in config.items() if key in allowed})
         if secrets.get("mysql_password"):
             values["mysql_password"] = secrets["mysql_password"]
-        if secrets.get("d1_gateway_token"):
-            values["d1_gateway_token"] = secrets["d1_gateway_token"]
         return replace(self.base_settings, **values)
 
     def public_config(self) -> Dict[str, Any]:
@@ -187,17 +182,17 @@ class StorageManager:
             "mysql_user": saved["config"].get("mysql_user", defaults.mysql_user),
             "mysql_db": saved["config"].get("mysql_db", defaults.mysql_db),
             "mysql_charset": saved["config"].get("mysql_charset", defaults.mysql_charset),
-            "d1_gateway_url": saved["config"].get("d1_gateway_url", defaults.d1_gateway_url),
-            "d1_timeout_seconds": float(saved["config"].get("d1_timeout_seconds", defaults.d1_timeout_seconds)),
-            "d1_batch_size": int(saved["config"].get("d1_batch_size", defaults.d1_batch_size)),
-            "d1_max_retries": int(saved["config"].get("d1_max_retries", defaults.d1_max_retries)),
             "mysql_password_configured": bool(saved["secrets"].get("mysql_password")),
-            "d1_gateway_token_configured": bool(saved["secrets"].get("d1_gateway_token")),
         }
+        pending_backend = saved["pending_backend"]
+        if pending_backend not in {"memory", "mysql"}:
+            pending_backend = None
         return {
             "active_backend": self.active_settings.storage_backend,
             "configured_backend": self.configured_backend,
-            "pending_backend": saved["pending_backend"], "status": saved["status"], "config": config,
+            "pending_backend": pending_backend,
+            "status": saved["status"] if pending_backend else "active",
+            "config": config,
             "memory": {
                 "max_access_events": defaults.memory_max_access_events,
                 "max_error_events": defaults.memory_max_error_events,
@@ -207,22 +202,20 @@ class StorageManager:
         }
 
     def save_pending(self, backend: str, config: Dict[str, Any]) -> None:
-        secrets = {
-            key: str(config[key]) for key in ("mysql_password", "d1_gateway_token") if config.get(key)
-        }
-        plain = {
-            key: value for key, value in config.items()
-            if key not in {"mysql_password", "d1_gateway_token"}
-        }
+        if backend not in {"memory", "mysql"}:
+            raise ValueError("backend must be memory or mysql")
+        password = config.get("mysql_password")
+        secrets = {"mysql_password": str(password)} if password else {}
+        plain = {key: value for key, value in config.items() if key != "mysql_password"}
         self.control.save_storage_config(backend, plain, secrets)
 
     def test(self, backend: str, config: Dict[str, Any] | None = None) -> None:
         saved = self.control.load_storage_config()
         merged = {**saved["config"], **(config or {})}
         secrets = dict(saved["secrets"])
-        for key in ("mysql_password", "d1_gateway_token"):
-            if (config or {}).get(key):
-                secrets[key] = str(config[key])
+        password = (config or {}).get("mysql_password")
+        if password:
+            secrets["mysql_password"] = str(password)
         candidate = self._candidate_settings(backend, merged, secrets)
         ingestor, query = create_storage_pair(candidate)
         try:

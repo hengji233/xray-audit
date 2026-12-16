@@ -32,7 +32,7 @@
       </div>
 
       <div class="toolbar">
-        <el-button type="primary" :loading="loading" @click="loadData">Search</el-button>
+        <el-button type="primary" :loading="loading" @click="search">Search</el-button>
         <el-button @click="resetFilters">Reset</el-button>
         <el-button @click="exportCsv">Export CSV</el-button>
         <el-switch v-model="autoRefresh" inline-prompt active-text="Auto 15s" inactive-text="Manual" />
@@ -155,6 +155,9 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = ref(50);
 let timer: number | undefined;
+let requestId = 0;
+let submittedRange = timeRange.value;
+let submittedFilters = { ...filters };
 const defaultWindowSeconds = 3600;
 const errorsPersistent = ref(false);
 
@@ -185,53 +188,57 @@ const categoryChartOption = computed(() => ({
 }));
 
 function summaryWindowFromRange(): string {
-  if (!timeRange.value || timeRange.value.length !== 2) {
+  if (!submittedRange || submittedRange.length !== 2) {
     return "1h";
   }
-  const seconds = pickerRangeDurationSeconds(timeRange.value, defaultWindowSeconds);
+  const seconds = pickerRangeDurationSeconds(submittedRange, defaultWindowSeconds);
   return `${seconds}s`;
-}
-
-function shiftRangeToNow(): void {
-  timeRange.value = shiftPickerRangeToNow(timeRange.value, defaultWindowSeconds);
 }
 
 async function loadData(alignRangeToNow = false) {
   if (alignRangeToNow) {
-    shiftRangeToNow();
+    if (loading.value) return;
+    submittedRange = shiftPickerRangeToNow(submittedRange, defaultWindowSeconds);
+    timeRange.value = submittedRange;
   }
-  if (!timeRange.value || timeRange.value.length !== 2) {
-    ElMessage.error("Time range is required");
-    return;
-  }
-  if (loading.value) {
-    return;
-  }
+  const id = ++requestId;
   loading.value = true;
   try {
-    const [from, to] = pickerRangeToUtcIso(timeRange.value);
+    const [from, to] = pickerRangeToUtcIso(submittedRange);
     const [queryData, summaryData] = await Promise.all([
       queryErrors({
         from,
         to,
         page: page.value,
         page_size: pageSize.value,
-        level: filters.level || undefined,
-        category: filters.category || undefined,
-        keyword: filters.keyword || undefined,
-        include_noise: filters.includeNoise,
+        level: submittedFilters.level || undefined,
+        category: submittedFilters.category || undefined,
+        keyword: submittedFilters.keyword || undefined,
+        include_noise: submittedFilters.includeNoise,
       }),
       fetchErrorSummary(summaryWindowFromRange()),
     ]);
+    if (id !== requestId) return;
     rows.value = queryData.items;
     total.value = queryData.total;
     summary.value = summaryData;
     errorsPersistent.value = queryData.persistent ?? summaryData.persistent ?? false;
   } catch (error) {
-    ElMessage.error("Failed to query errors");
+    if (id === requestId) ElMessage.error("Failed to query errors");
   } finally {
-    loading.value = false;
+    if (id === requestId) loading.value = false;
   }
+}
+
+function search() {
+  if (!timeRange.value || timeRange.value.length !== 2) {
+    ElMessage.error("Time range is required");
+    return;
+  }
+  submittedRange = [...timeRange.value];
+  submittedFilters = { ...filters };
+  page.value = 1;
+  loadData();
 }
 
 function resetFilters() {
@@ -240,9 +247,8 @@ function resetFilters() {
   filters.category = "";
   filters.keyword = "";
   filters.includeNoise = false;
-  page.value = 1;
   pageSize.value = 50;
-  loadData();
+  search();
 }
 
 function onPageChange(nextPage: number) {
@@ -334,6 +340,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  requestId++;
   stopAutoRefresh();
 });
 </script>

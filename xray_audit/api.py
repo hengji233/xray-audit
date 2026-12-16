@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hmac
+import os
 import threading
 import time
 import stat
@@ -14,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .auth import AuthService, extract_client_ip, sanitize_user_agent, validate_password_strength
 from .collector import AuditCollector
-from .config import Settings
+from .config import INSTALLER_READINESS_PATH, Settings
 from .geoip import GeoIPService
 from .redis_cache import RedisCache
 from .runtime_config import RuntimeConfigManager
@@ -111,12 +113,12 @@ class GeoIPBatchRequest(BaseModel):
 
 
 class StorageConfigRequest(BaseModel):
-    backend: str = Field(pattern="^(memory|mysql|d1)$")
+    backend: str = Field(pattern="^(memory|mysql)$")
     config: Dict[str, Any] = Field(default_factory=dict)
 
 
 class StorageActivateRequest(BaseModel):
-    backend: str = Field(pattern="^(memory|mysql|d1)$")
+    backend: str = Field(pattern="^(memory|mysql)$")
 
 
 @app.on_event("startup")
@@ -338,7 +340,6 @@ def config_history(
 
 _STORAGE_CONFIG_FIELDS = {
     "mysql_host", "mysql_port", "mysql_user", "mysql_password", "mysql_db", "mysql_charset",
-    "d1_gateway_url", "d1_gateway_token", "d1_timeout_seconds", "d1_batch_size", "d1_max_retries",
 }
 
 
@@ -347,14 +348,13 @@ def _validated_storage_config(values: Dict[str, Any]) -> Dict[str, Any]:
     if unknown:
         raise HTTPException(status_code=400, detail=f"unsupported storage fields: {', '.join(unknown)}")
     result = dict(values)
-    for key in ("mysql_host", "mysql_user", "mysql_db", "mysql_charset", "d1_gateway_url"):
+    for key in ("mysql_host", "mysql_user", "mysql_db", "mysql_charset"):
         if key in result:
             result[key] = str(result[key]).strip()
-    for key in ("mysql_password", "d1_gateway_token"):
-        if key in result:
-            result[key] = str(result[key])
+    if "mysql_password" in result:
+        result["mysql_password"] = str(result["mysql_password"])
     ranges = {
-        "mysql_port": (1, 65535), "d1_batch_size": (1, 50), "d1_max_retries": (0, 10),
+        "mysql_port": (1, 65535),
     }
     for key, (minimum, maximum) in ranges.items():
         if key in result:
@@ -364,13 +364,6 @@ def _validated_storage_config(values: Dict[str, Any]) -> Dict[str, Any]:
                 raise HTTPException(status_code=400, detail=f"{key} must be an integer")
             if not minimum <= result[key] <= maximum:
                 raise HTTPException(status_code=400, detail=f"{key} must be between {minimum} and {maximum}")
-    if "d1_timeout_seconds" in result:
-        try:
-            result["d1_timeout_seconds"] = float(result["d1_timeout_seconds"])
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="d1_timeout_seconds must be a number")
-        if not 0.1 <= result["d1_timeout_seconds"] <= 120:
-            raise HTTPException(status_code=400, detail="d1_timeout_seconds must be between 0.1 and 120")
     return result
 
 
@@ -436,13 +429,20 @@ def storage_activate(payload: StorageActivateRequest, request: Request) -> Dict[
 
 
 @app.get("/")
-def root() -> FileResponse:
+def root() -> Response:
     index_path = _frontend_dist_dir / "index.html"
-    if not index_path.exists():
-        index_path = _dashboard_dir / "index.html"
-    if not index_path.exists():
-        raise HTTPException(status_code=404, detail="dashboard not found")
-    return FileResponse(index_path)
+    if index_path.is_file():
+        return FileResponse(index_path)
+    if settings.auth_enabled:
+        return PlainTextResponse(
+            "The admin frontend is unavailable. From web_admin, run npm install and npm run build.",
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )
+    dashboard_index = _dashboard_dir / "index.html"
+    if dashboard_index.is_file():
+        return FileResponse(dashboard_index)
+    raise HTTPException(status_code=404, detail="dashboard not found")
 
 
 def _log_file_status(path: str, enabled: bool = True) -> str:
@@ -459,11 +459,24 @@ def _log_file_status(path: str, enabled: bool = True) -> str:
         return "unreadable"
 
 
+@app.get(INSTALLER_READINESS_PATH, status_code=204, include_in_schema=False)
+def installer_readiness(request: Request) -> Response:
+    token = os.environ.get("AUDIT_INSTALLER_READINESS_TOKEN", "")
+    supplied = request.headers.get("X-Audit-Installer-Token", "")
+    if not token or not hmac.compare_digest(token.encode(), supplied.encode()):
+        raise HTTPException(status_code=404)
+    _health_snapshot()
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/v1/health")
 def health(request: Request) -> Dict[str, Any]:
     if settings.auth_enabled and not settings.auth_allow_anonymous_health:
         _require_user(request)
+    return _health_snapshot()
 
+
+def _health_snapshot() -> Dict[str, Any]:
     state = query_service.collector_state(settings.log_path)
     error_state = query_service.collector_state(settings.error_log_path) if settings.error_log_enabled else None
     cache_health = redis_cache.get_health()
@@ -766,7 +779,7 @@ def geoip_batch(request: Request, payload: GeoIPBatchRequest) -> Dict[str, Any]:
 
 
 @app.get("/{full_path:path}")
-def spa_fallback(full_path: str) -> FileResponse:
+def spa_fallback(full_path: str) -> Response:
     if full_path.startswith("api/"):
         raise HTTPException(status_code=404, detail="not found")
 
@@ -776,12 +789,7 @@ def spa_fallback(full_path: str) -> FileResponse:
         if dist_root in candidate.parents and candidate.is_file():
             return FileResponse(candidate)
 
-    index_path = _frontend_dist_dir / "index.html"
-    if not index_path.exists():
-        index_path = _dashboard_dir / "index.html"
-    if not index_path.exists():
-        raise HTTPException(status_code=404, detail="frontend not found")
-    return FileResponse(index_path)
+    return root()
 
 
 def _parse_datetime_or_400(raw: str, field_name: str) -> datetime:

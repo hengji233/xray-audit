@@ -16,6 +16,7 @@ REPOSITORY=${XRAY_AUDIT_REPOSITORY:-hengji233/xray-audit}
 ENV_DIR=/etc/xray-audit
 ENV_FILE=$ENV_DIR/xray-audit.env
 UNIT_FILE=/etc/systemd/system/$SERVICE
+LOCK_FILE=/run/lock/$SERVICE.lock
 SET_INSTALL_ROOT=0 SET_DATA_DIR=0 SET_LISTEN_HOST=0 SET_LISTEN_PORT=0 SET_XRAY_LOG_DIR=0
 
 usage() {
@@ -58,6 +59,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ $(id -u) -eq 0 ]] || die "run this installer as root"
+command -v flock >/dev/null 2>&1 || die "required command not found: flock"
+exec 9>"$LOCK_FILE"
+flock -n 9 || die "another installation or update is in progress"
+
 # Read existing values as data, never as shell code.
 if [[ $SET_INSTALL_ROOT -eq 0 && -f $UNIT_FILE ]]; then
   old_working_dir=$(sed -n 's/^WorkingDirectory=\(.*\)\/current$/\1/p' "$UNIT_FILE" | head -n 1)
@@ -77,7 +83,6 @@ if [[ -f $ENV_FILE ]]; then
   LISTEN_PORT=${LISTEN_PORT:-8088}
 fi
 
-[[ $(id -u) -eq 0 ]] || die "run this installer as root"
 [[ $INSTALL_ROOT =~ ^/[A-Za-z0-9._/-]+$ && $INSTALL_ROOT != *'/../'* ]] || die "--install-root must be a simple absolute path"
 [[ $DATA_DIR =~ ^/[A-Za-z0-9._/-]+$ && $DATA_DIR != *'/../'* ]] || die "--data-dir must be a simple absolute path"
 [[ $XRAY_LOG_DIR =~ ^/[A-Za-z0-9._/-]+$ && $XRAY_LOG_DIR != *'/../'* ]] || die "--xray-log-dir must be a simple absolute path"
@@ -98,6 +103,7 @@ fi
 
 TMP_DIR=$(mktemp -d)
 TRANSACTION=0
+CREATED_RELEASE=0
 cleanup() {
   local rc=$?
   trap - EXIT
@@ -124,10 +130,15 @@ cleanup() {
       systemctl restart "$SERVICE" || printf 'warning: failed to restart previous release\n' >&2
     fi
   fi
+  if [[ $CREATED_RELEASE -eq 1 && ! -f $RELEASE_DIR/.complete ]]; then
+    rm -rf -- "$RELEASE_DIR" || printf 'warning: failed to remove incomplete release\n' >&2
+  fi
   rm -rf "$TMP_DIR"
   exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 HAD_ENV=0
 if [[ -f $ENV_FILE ]]; then
@@ -193,7 +204,8 @@ install -d -o root -g "$SERVICE_USER" -m 0750 "$ENV_DIR"
 
 if [[ ! -f $RELEASE_DIR/.complete ]]; then
   [[ ! -e $RELEASE_DIR ]] || die "incomplete release directory already exists: $RELEASE_DIR"
-  install -d -m 0755 "$RELEASE_DIR"
+  mkdir -m 0755 -- "$RELEASE_DIR"
+  CREATED_RELEASE=1
   python3 -m venv "$RELEASE_DIR/venv"
   "$RELEASE_DIR/venv/bin/python" -m pip install --disable-pip-version-check --upgrade pip
   "$RELEASE_DIR/venv/bin/python" -m pip install --disable-pip-version-check "$TMP_DIR/$WHEEL_NAME"
@@ -260,6 +272,33 @@ AUDIT_ADMIN_BOOTSTRAP_PASSWORD=$ADMIN_PASSWORD
 EOF
 fi
 UNIT_TMP=$TMP_DIR/$SERVICE
+PROBE_PATH=/api/v1/health
+PROBE_ARGS=()
+PROBE_STATUS=200
+if [[ $START_SERVICE -eq 1 ]]; then
+  if "$RELEASE_DIR/venv/bin/python" -c 'from xray_audit.config import INSTALLER_READINESS_PATH'; then
+    PROBE_PATH=/internal/installer-readiness
+    PROBE_STATUS=204
+    PROBE_TOKEN=$(random_secret 32)
+    set_env AUDIT_INSTALLER_READINESS_TOKEN "$PROBE_TOKEN"
+    printf 'X-Audit-Installer-Token: %s\n' "$PROBE_TOKEN" >"$TMP_DIR/probe-header"
+    PROBE_ARGS=(--header "@$TMP_DIR/probe-header")
+  else
+    auth_value=$(sed -n 's/^AUDIT_AUTH_ENABLED=//p' "$ENV_TMP" | tail -n 1)
+    anonymous_value=$(sed -n 's/^AUDIT_AUTH_ALLOW_ANONYMOUS_HEALTH=//p' "$ENV_TMP" | tail -n 1)
+    auth_value=${auth_value//[\"\'[:space:]]/}
+    anonymous_value=${anonymous_value//[\"\'[:space:]]/}
+    case "${anonymous_value,,}" in
+      1|true|yes|on) ;;
+      *)
+        case "${auth_value,,}" in
+          0|false|no|off) ;;
+          *) die "target release does not support authenticated installer readiness checks" ;;
+        esac
+        ;;
+    esac
+  fi
+fi
 HAD_UNIT=0
 if [[ -f $UNIT_FILE ]]; then HAD_UNIT=1; cp -p "$UNIT_FILE" "$TMP_DIR/previous.unit"; fi
 TRANSACTION=1
@@ -304,11 +343,16 @@ if [[ $START_SERVICE -eq 1 ]]; then
   PROBE_HOST=$LISTEN_HOST
   [[ $PROBE_HOST != 0.0.0.0 && $PROBE_HOST != :: ]] || PROBE_HOST=127.0.0.1
   [[ $PROBE_HOST != *:* ]] || PROBE_HOST=[$PROBE_HOST]
-  HEALTH_URL=http://$PROBE_HOST:$LISTEN_PORT/api/v1/health
+  HEALTH_URL=http://$PROBE_HOST:$LISTEN_PORT$PROBE_PATH
   healthy=0
   if systemctl restart "$SERVICE"; then
     for _ in $(seq 1 30); do
-      if curl -fsS --max-time 2 "$HEALTH_URL" >/dev/null; then healthy=1; break; fi
+      if status=$(curl -fsS --noproxy '*' --max-time 2 "${PROBE_ARGS[@]}" -o /dev/null -w '%{http_code}' "$HEALTH_URL"); then
+        if [[ $status = "$PROBE_STATUS" ]]; then
+          healthy=1
+          break
+        fi
+      fi
       sleep 1
     done
   fi

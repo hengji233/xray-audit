@@ -38,7 +38,7 @@ downloads a tagged GitHub release wheel and verifies it against `SHA256SUMS`.
 `memory` is the default audit backend. Audit events use bounded process-local
 buffers and are lost on restart. A local SQLite control database below
 `AUDIT_DATA_DIR` persists administrators, runtime settings, and encrypted
-MySQL/D1 connection settings without persisting audit events. MySQL/D1 can be
+MySQL connection settings without persisting audit events. MySQL can be
 tested and activated from the authenticated settings page.
 
 ## Recovery Protocol

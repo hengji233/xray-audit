@@ -47,7 +47,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
 import { geoipBatch, userVisits } from "@/api/audit";
@@ -58,7 +58,7 @@ import { formatDateTime, getPickerRange, pickerRangeToUtcIso } from "@/utils/tim
 
 const route = useRoute();
 const ui = useUiStore();
-const email = computed(() => decodeURIComponent(String(route.params.email || "")));
+const email = computed(() => String(route.params.email || ""));
 const timeRange = ref<[string, string]>(getPickerRange(24));
 const rows = ref<AccessEventRow[]>([]);
 const total = ref(0);
@@ -66,6 +66,8 @@ const page = ref(1);
 const pageSize = ref(50);
 const loading = ref(false);
 const geoMap = ref<Record<string, string>>({});
+
+let requestId = 0;
 
 async function fetchRows() {
   if (!email.value) {
@@ -75,6 +77,7 @@ async function fetchRows() {
     ElMessage.error("Time range is required");
     return;
   }
+  const id = ++requestId;
   loading.value = true;
   try {
     const [from, to] = pickerRangeToUtcIso(timeRange.value);
@@ -84,13 +87,15 @@ async function fetchRows() {
       page: page.value,
       page_size: pageSize.value,
     });
+    if (id !== requestId) return;
     rows.value = data.items;
+    geoMap.value = {};
     total.value = data.total;
-    await hydrateGeo(data.items);
+    await hydrateGeo(data.items, id);
   } catch (error) {
-    ElMessage.error("Failed to query user visits");
+    if (id === requestId) ElMessage.error("Failed to query user visits");
   } finally {
-    loading.value = false;
+    if (id === requestId) loading.value = false;
   }
 }
 
@@ -105,7 +110,7 @@ function onPageSizeChange(nextSize: number) {
   fetchRows();
 }
 
-async function hydrateGeo(items: AccessEventRow[]) {
+async function hydrateGeo(items: AccessEventRow[], id: number) {
   const ips = Array.from(new Set(items.map((row) => parseSourceIp(row.src)).filter((v) => Boolean(v))));
   if (ips.length === 0) {
     geoMap.value = {};
@@ -117,9 +122,9 @@ async function hydrateGeo(items: AccessEventRow[]) {
     for (const [ip, item] of Object.entries(geo)) {
       mapped[ip] = item.label || item.addr || "unknown";
     }
-    geoMap.value = mapped;
+    if (id === requestId) geoMap.value = mapped;
   } catch (error) {
-    geoMap.value = {};
+    if (id === requestId) geoMap.value = {};
   }
 }
 
@@ -131,7 +136,17 @@ function geoForRow(row: AccessEventRow): string {
   return geoMap.value[ip] || "-";
 }
 
-onMounted(() => {
+watch(email, () => {
+  requestId++;
+  loading.value = false;
+  page.value = 1;
+  rows.value = [];
+  total.value = 0;
+  geoMap.value = {};
   fetchRows();
+}, { immediate: true });
+
+onUnmounted(() => {
+  requestId++;
 });
 </script>
