@@ -30,6 +30,8 @@ class LogTailer:
 
         stat = os.stat(self.path)
         self._fh = open(self.path, "r", encoding=self.encoding, errors="replace")
+        if self._inode is not None and stat.st_ino != self._inode:
+            self._offset = 0
         self._inode = stat.st_ino
 
         if stat.st_size < self._offset:

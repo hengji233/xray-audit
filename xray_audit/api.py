@@ -122,6 +122,7 @@ class StorageActivateRequest(BaseModel):
 @app.on_event("startup")
 def startup() -> None:
     auth_service.bootstrap_admin_if_needed()
+    storage_manager.start_recovery()
     global collector
     if settings.collector_embedded:
         collector = AuditCollector(
@@ -479,6 +480,7 @@ def health(request: Request) -> Dict[str, Any]:
     return {
         "node_id": settings.node_id,
         "storage_backend": storage_manager.active_settings.storage_backend,
+        "storage_configured_backend": storage_manager.configured_backend,
         "collector_embedded": storage_manager.active_settings.collector_embedded,
         "storage_persistent": storage_manager.active_settings.storage_backend != "memory",
         "data_lost_on_restart": storage_manager.active_settings.storage_backend == "memory",

@@ -16,6 +16,7 @@ from .parser import parse_line
 from .redis_cache import RedisCache
 from .runtime_config import RuntimeConfigManager
 from .storage_factory import create_ingestor, create_query_service
+from .storage_manager import StorageUnavailable
 from .tailer import LogTailer
 
 
@@ -343,10 +344,14 @@ class AuditCollector:
                     self.stats.db_write_fail_total += 1
                 self._set_error(err)
                 self._publish_health()
-                time.sleep(1)
+                self._stop_event.wait(1)
 
         if batch or error_batch:
-            self._flush(batch, error_batch)
+            try:
+                self._flush(batch, error_batch)
+            except StorageUnavailable:
+                # The saved access cursor still points before this batch.
+                pass
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
