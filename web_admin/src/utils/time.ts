@@ -11,14 +11,14 @@ export function formatDateTime(raw: string, useUtc: boolean): string {
   if (Number.isNaN(date.getTime())) {
     return raw;
   }
-  const formatter = new Intl.DateTimeFormat("en-GB", {
+  const formatter = new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
     timeZone: useUtc ? "UTC" : undefined,
   });
   return formatter.format(date);
@@ -29,73 +29,34 @@ export function formatUnixSeconds(unixSeconds: number, useUtc: boolean): string 
 }
 
 export function getRangeIso(hours: number): [string, string] {
-  const to = new Date();
-  const from = new Date(Date.now() - hours * 60 * 60 * 1000);
-  return [from.toISOString(), to.toISOString()];
+  const end = Math.floor(Date.now() / 1000) * 1000;
+  return [new Date(end - hours * 3600000).toISOString(), new Date(end).toISOString()];
 }
 
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
+export function getPickerInputValue(value: string, useUtc: boolean): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const localClock = useUtc ? date : new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return localClock.toISOString().slice(0, 19);
 }
 
-export function toPickerDateTime(raw: Date): string {
-  return `${raw.getFullYear()}-${pad2(raw.getMonth() + 1)}-${pad2(raw.getDate())}T${pad2(raw.getHours())}:${pad2(raw.getMinutes())}:${pad2(raw.getSeconds())}`;
+export function parsePickerInput(value: string, useUtc: boolean): string {
+  if (!value) return "";
+  const date = new Date(useUtc ? `${value}Z` : value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const normalized = value.length === 16 ? `${value}:00` : value;
+  return getPickerInputValue(date.toISOString(), useUtc) === normalized ? date.toISOString() : "";
 }
 
-export function parsePickerDateTime(raw: string): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/.exec(raw.trim());
-  if (!m) {
-    return null;
-  }
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  const hour = Number(m[4]);
-  const minute = Number(m[5]);
-  const second = Number(m[6]);
-  const date = new Date(year, month - 1, day, hour, minute, second, 0);
-  if (Number.isNaN(date.getTime())) {
-    return null;
-  }
-  return date;
+export function isValidRange(range: [string, string]): boolean {
+  const from = Date.parse(range[0]);
+  const to = Date.parse(range[1]);
+  return Number.isFinite(from) && Number.isFinite(to) && from <= to;
 }
 
-export function getPickerRange(hours: number): [string, string] {
-  const now = new Date();
-  const from = new Date(now.getTime() - hours * 60 * 60 * 1000);
-  return [toPickerDateTime(from), toPickerDateTime(now)];
-}
-
-export function pickerRangeToUtcIso(range: [string, string]): [string, string] {
-  const from = parsePickerDateTime(range[0]);
-  const to = parsePickerDateTime(range[1]);
-  if (!from || !to) {
-    throw new Error("invalid time range");
-  }
-  return [from.toISOString(), to.toISOString()];
-}
-
-export function pickerRangeDurationSeconds(range: [string, string], fallbackSeconds: number): number {
-  const from = parsePickerDateTime(range[0]);
-  const to = parsePickerDateTime(range[1]);
-  if (!from || !to) {
-    return fallbackSeconds;
-  }
-  const deltaMs = to.getTime() - from.getTime();
-  if (deltaMs <= 0) {
-    return fallbackSeconds;
-  }
-  return Math.max(1, Math.floor(deltaMs / 1000));
-}
-
-export function shiftPickerRangeToNow(
-  range: [string, string] | undefined,
-  defaultWindowSeconds: number
-): [string, string] {
-  const durationSeconds = range
-    ? pickerRangeDurationSeconds(range, defaultWindowSeconds)
-    : defaultWindowSeconds;
-  const now = new Date();
-  const from = new Date(now.getTime() - durationSeconds * 1000);
-  return [toPickerDateTime(from), toPickerDateTime(now)];
+export function rangeFromQuery(from: unknown, to: unknown): [string, string] | undefined {
+  if (typeof from !== "string" || typeof to !== "string") return;
+  if (!isValidRange([from, to])) return;
+  return [new Date(from).toISOString(), new Date(to).toISOString()];
 }

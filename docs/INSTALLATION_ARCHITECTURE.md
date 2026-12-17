@@ -9,6 +9,7 @@ an Xray installation.
 - Linux with systemd and root access
 - Bash, Python 3.10+, `venv`, `curl`, and `sha256sum`
 - Xray access/error logs readable by `audituser`
+- A reachable MySQL database initialized with `sql/schema.sql`
 - Outbound GitHub access unless `XRAY_AUDIT_WHEEL` names a local wheel
 
 ## Example

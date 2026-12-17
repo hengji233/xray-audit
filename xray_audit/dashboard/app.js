@@ -26,7 +26,7 @@ async function refresh() {
 
     const dbState = health.db_state || {};
     document.getElementById('health').textContent =
-      `node=${safe(health.node_id)} offset=${safe(dbState.last_offset || 0)} updated_at=${safe(dbState.updated_at || '-')}`;
+      `节点 ${health.node_id} · 已读偏移 ${dbState.last_offset || 0} · 更新时间 ${dbState.updated_at || '—'}`;
 
     setRows('domains-table', domains.items.map(item =>
       `<tr><td>${safe(item.domain)}</td><td>${safe(item.hits)}</td></tr>`
@@ -47,7 +47,7 @@ async function refresh() {
       </tr>`
     ));
   } catch (err) {
-    document.getElementById('health').textContent = `error: ${err}`;
+    document.getElementById('health').textContent = `加载仪表板失败（${err.message}）`;
   }
 }
 

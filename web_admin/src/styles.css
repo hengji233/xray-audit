@@ -1,7 +1,7 @@
 :root {
-  --bg-1: #f4f7ff;
-  --bg-2: #eef7f3;
-  --panel-bg: rgba(255, 255, 255, 0.9);
+  --bg-1: #f4f6fa;
+  --audit-table-max-height: clamp(240px, calc(100dvh - 340px), 560px);
+  --panel-bg: #fff;
   --panel-border: rgba(10, 55, 88, 0.12);
   --text-main: #0e2433;
   --text-sub: #587182;
@@ -23,13 +23,14 @@ body,
 body {
   margin: 0;
   color: var(--text-main);
-  font-family: "IBM Plex Sans", "Segoe UI", "Helvetica Neue", sans-serif;
-  background: radial-gradient(circle at 20% 10%, var(--bg-2), transparent 50%),
-    radial-gradient(circle at 85% 85%, #e3f1ff, transparent 40%), var(--bg-1);
+  font-family: "IBM Plex Sans", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Helvetica Neue", sans-serif;
+  background: var(--bg-1);
 }
 
 .page-card {
-  border-radius: 14px;
+  min-width: 0;
+  border-radius: 10px;
+  box-shadow: none !important;
   border: 1px solid var(--panel-border);
   background: var(--panel-bg);
 }
@@ -38,10 +39,6 @@ body {
   margin: 0 0 14px 0;
   font-size: 22px;
   letter-spacing: 0.2px;
-}
-
-.persistence-notice {
-  margin-bottom: 14px;
 }
 
 .toolbar {
@@ -53,7 +50,7 @@ body {
 
 .metric-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -79,8 +76,69 @@ body {
   margin-top: 14px;
 }
 
-@media (max-width: 900px) {
-  .metric-grid {
-    grid-template-columns: 1fr;
+.toolbar {
+  align-items: center;
+}
+
+.toolbar:has(.range-control) {
+  align-items: flex-end;
+}
+
+.pagination-note {
+  color: var(--text-sub);
+  font-size: 12px;
+}
+
+.toolbar > .el-input,
+.toolbar > .el-select {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.toolbar .el-button + .el-button {
+  margin-left: 0;
+}
+
+.advanced-filters {
+  padding: 12px;
+  background: var(--bg-1);
+  border-radius: 8px;
+}
+
+.audit-table {
+  width: 100%;
+}
+
+.audit-table .el-table__header th {
+  background: #f7f9fc;
+}
+
+.row-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 12px 20px;
+  margin: 0;
+  padding: 14px 18px;
+  background: #f7f9fc;
+}
+
+.row-details dt {
+  color: var(--text-sub);
+  font-size: 12px;
+}
+
+.row-details dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.numeric,
+.metric-value {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 520px) {
+  .page-card > .el-card__body {
+    padding: 12px;
   }
 }

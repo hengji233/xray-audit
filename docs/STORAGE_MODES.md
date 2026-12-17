@@ -1,39 +1,30 @@
-# Storage Modes
+# Audit Storage
 
-## Memory
-`memory` is the fresh systemd installation default. It requires no SQL server,
-credentials, schema initialization, or migration command. It is intended for a
-small single-node deployment and the default one-API topology.
+MySQL stores parsed access and error events. The application does not store raw
+access lines or DNS events. The local SQLite control database stores login
+users, runtime settings, collector cursors, and encrypted connection settings.
 
-Access events are held in a bounded, thread-safe ring buffer and are lost on
-process restart. DNS and unknown access-log lines are not stored. Error events
-always use a separate bounded process-local ring buffer, regardless of the
-selected access backend. The local SQLite control database persists login users,
-runtime settings, collector cursors, and encrypted backend credentials, but
-never audit events.
+Provision MySQL and apply `sql/schema.sql` before starting the service. On an
+existing installation, apply the schema again before upgrading to create
+`audit_error_events`. The installer does not manage SQL migrations. Back up
+the database before an upgrade and use an administrative connection to apply
+the schema.
 
-## MySQL
-MySQL is an explicitly configured persistent access-log mode. Operators provision
-the server, credentials, schema, migrations, backups, and availability. The
-host installer never installs MySQL and never invokes `xray-audit-initdb`.
-The settings page can save an encrypted password, test connectivity, and
-activate MySQL after explicit confirmation. It does not create the database or
-run schema migrations automatically. Version 0.2.0 uses one compact
-`audit_access_events` table, stores no raw log text, and defaults to 30-day
-retention. DNS, unknown, and error events are never written to MySQL.
+If MySQL is unavailable, audit queries return HTTP 503. The settings and
+system pages report the failure. The collector retries without advancing
+the saved offset beyond events it has written. Keep the source logs available
+until the collector has caught up.
 
-## Upgrading from D1
+## Upgrading from memory or D1
 
-Before upgrading a deployment using D1, export any history you need from
-Cloudflare and keep the export separately. On the previous app release, switch
-the active backend to MySQL or memory and verify ingestion. Update
-AUDIT_STORAGE_BACKEND in the deployment environment as well, including for any
-standalone collector. Remove the old gateway environment variables after the
-switch. The backend switch does not import historical events into MySQL.
+An existing memory setting is interpreted as MySQL. Configure the MySQL
+connection before upgrading and verify that both access and error events
+arrive after the service starts. Old memory-only events expire on restart.
 
-The new release refuses to start with D1 as the effective active backend. A
-pending D1 configuration is ignored. The upgrade does not modify the remote
-Worker or database.
+Export any D1 history you need using the previous release, then switch the
+previous release to MySQL and verify access ingestion before upgrading.
+Update the environment for the API and any separate collector. This upgrade
+does not transfer D1 history. It rejects an active D1 configuration.
 
 ## Redis
 Redis is an optional cache and realtime aggregation dependency, not the source

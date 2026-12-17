@@ -115,7 +115,7 @@ class _StubQueryService:
     ):
         return 1, [{"event_time": "2026-02-18T00:00:00", "level": "warning", "category": "runtime_warning"}]
 
-    def error_summary_stats(self, window_seconds: int):
+    def error_summary_stats(self, window_seconds: int, **filters):
         return {
             "total": 3,
             "error_count": 1,
@@ -230,7 +230,7 @@ def test_query_errors_success() -> None:
     )
     assert resp.status_code == 200
     assert resp.json()["total"] == 1
-    assert resp.json()["persistent"] is False
+    assert resp.json()["persistent"] is True
 
 
 def test_error_summary_success() -> None:
@@ -238,17 +238,18 @@ def test_error_summary_success() -> None:
     resp = client.get("/api/v1/errors/summary", params={"window": "1h"})
     assert resp.status_code == 200
     assert resp.json()["total"] == 3
-    assert resp.json()["persistent"] is False
+    assert resp.json()["persistent"] is True
 
 
-def test_health_contains_monitor_fields() -> None:
+def test_health_contains_monitor_fields(monkeypatch) -> None:
     client = _client()
+    monkeypatch.setattr(api_module.storage_manager, "database_available", lambda: False)
     resp = client.get("/api/v1/health")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["storage_backend"] == "memory"
-    assert body["storage_persistent"] is False
-    assert body["data_lost_on_restart"] is True
+    assert body["storage_backend"] is None
+    assert body["database_available"] is False
+    assert "MySQL connection failed" in body["database_error"]
     assert "storage_state" in body
     assert "collector_lag_seconds" in body
     assert "api_metrics" in body
@@ -284,11 +285,10 @@ def test_storage_api_never_echoes_secret() -> None:
     assert "not-returned-secret" not in response.text
 
 
-def test_memory_storage_connection_test_is_available_without_sql() -> None:
+def test_memory_storage_is_rejected() -> None:
     client = _client()
     response = client.post("/api/v1/storage/test", json={"backend": "memory", "config": {}})
-    assert response.status_code == 200
-    assert response.json()["success"] is True
+    assert response.status_code == 422
 
 
 def test_storage_api_rejects_removed_d1_backend_and_fields() -> None:
@@ -301,7 +301,7 @@ def test_storage_api_rejects_removed_d1_backend_and_fields() -> None:
 
     response = client.put(
         "/api/v1/storage/config",
-        json={"backend": "memory", "config": {"d1_gateway_url": "https://example.test"}},
+        json={"backend": "mysql", "config": {"d1_gateway_url": "https://example.test"}},
     )
     assert response.status_code == 400
 
@@ -316,3 +316,14 @@ def test_log_file_status_reports_readability(tmp_path, monkeypatch) -> None:
         raise PermissionError("denied")
     monkeypatch.setattr("builtins.open", denied)
     assert api_module._log_file_status(str(path)) == "unreadable"
+
+
+def test_audit_queries_return_503_when_mysql_is_unavailable(monkeypatch):
+    client = _client()
+    query = api_module.storage_manager.query
+    monkeypatch.setattr(query, "_audit_query", None)
+    monkeypatch.setattr(api_module, "query_service", query)
+
+    response = client.get("/api/v1/errors/summary")
+    assert response.status_code == 503
+    assert "MySQL connection failed" in response.json()["detail"]

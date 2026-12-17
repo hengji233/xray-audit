@@ -8,6 +8,8 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
+from pymysql import MySQLError
+
 from .config import Settings
 from .error_parser import level_rank, parse_error_line
 from .filtering import should_drop_event
@@ -16,7 +18,7 @@ from .parser import parse_line
 from .redis_cache import RedisCache
 from .runtime_config import RuntimeConfigManager
 from .storage_factory import create_ingestor, create_query_service
-from .storage_manager import StorageUnavailable
+from .storage_manager import StorageManager, StorageUnavailable
 from .tailer import LogTailer
 
 
@@ -122,20 +124,23 @@ class AuditCollector:
         raw_counts = {"raw": 0, "access": 0, "dns": 0}
         if batch:
             raw_counts = self.ingestor.ingest_events(batch, node_id=self.settings.node_id)
-            if self.runtime_config.get_bool("AUDIT_REDIS_ENABLED", self.settings.redis_enabled):
-                self.redis_cache.update_from_events(batch)
+
+        error_written = 0
+        if error_batch:
+            error_written = self.ingestor.ingest_error_events(error_batch, node_id=self.settings.node_id)
+
+        if batch and self.runtime_config.get_bool("AUDIT_REDIS_ENABLED", self.settings.redis_enabled):
+            self.redis_cache.update_from_events(batch)
 
         inode, offset = self.tailer.state()
         if batch:
             self.ingestor.save_state(self.settings.log_path, inode, offset)
 
-        error_written = 0
         error_inode: Optional[int] = None
         error_offset: int = 0
         if self.error_tailer is not None:
             error_inode, error_offset = self.error_tailer.state()
             if error_batch:
-                error_written = self.ingestor.ingest_error_events(error_batch, node_id=self.settings.node_id)
                 self.ingestor.save_state(self.settings.error_log_path, error_inode, error_offset)
 
         with self._lock:
@@ -175,8 +180,11 @@ class AuditCollector:
         error_batch: List[ParsedErrorEvent] = []
         flush_failed = False
 
+        ensure_available = getattr(self.ingestor, "ensure_available", None)
         while not self._stop_event.is_set():
             try:
+                if ensure_available is not None:
+                    ensure_available()
                 if flush_failed:
                     self._flush(batch, error_batch)
                     batch = []
@@ -342,6 +350,8 @@ class AuditCollector:
                 flush_failed = bool(batch or error_batch)
                 with self._lock:
                     self.stats.db_write_fail_total += 1
+                if isinstance(err, MySQLError):
+                    err = StorageUnavailable("MySQL connection failed")
                 self._set_error(err)
                 self._publish_health()
                 self._stop_event.wait(1)
@@ -349,8 +359,8 @@ class AuditCollector:
         if batch or error_batch:
             try:
                 self._flush(batch, error_batch)
-            except StorageUnavailable:
-                # The saved access cursor still points before this batch.
+            except (StorageUnavailable, MySQLError):
+                # Unwritten events can be read again from the saved cursors.
                 pass
 
     def start(self) -> None:
@@ -370,7 +380,9 @@ class AuditCollector:
 
 def run_collector() -> None:
     settings = Settings.from_env()
-    collector = AuditCollector(settings)
+    manager = StorageManager(settings)
+    manager.start_recovery()
+    collector = AuditCollector(manager.active_settings, manager.ingestor, manager.query)
 
     def _shutdown(*_: Any) -> None:
         collector.stop()
@@ -383,3 +395,4 @@ def run_collector() -> None:
         if collector._thread and not collector._thread.is_alive():
             break
         time.sleep(0.5)
+    manager.close()

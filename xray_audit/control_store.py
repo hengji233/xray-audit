@@ -73,6 +73,10 @@ class ControlStore:
                     pending_backend TEXT, config_json TEXT NOT NULL, secrets_json TEXT NOT NULL,
                     status TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS storage_active_connection (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    config_json TEXT NOT NULL, secrets_json TEXT NOT NULL
+                );
                 """
             )
 
@@ -188,6 +192,11 @@ class ControlStore:
         }
         with self._lock, self._conn:
             self._conn.execute(
+                """INSERT OR IGNORE INTO storage_active_connection(id, config_json, secrets_json)
+                   SELECT 1, COALESCE(config_json, '{}'), COALESCE(secrets_json, '{}')
+                   FROM (SELECT 1) LEFT JOIN storage_config ON storage_config.id = 1"""
+            )
+            self._conn.execute(
                 """INSERT INTO storage_config(id,active_backend,pending_backend,config_json,secrets_json,status,updated_at)
                 VALUES(1,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET pending_backend=excluded.pending_backend,
                 config_json=excluded.config_json,secrets_json=excluded.secrets_json,status=excluded.status,updated_at=excluded.updated_at""",
@@ -197,12 +206,17 @@ class ControlStore:
                 ),
             )
 
-    def load_storage_config(self) -> Dict[str, Any]:
+    def load_storage_config(self, *, active: bool = False) -> Dict[str, Any]:
         with self._lock:
             row = self._conn.execute("SELECT * FROM storage_config WHERE id=1").fetchone()
+            active_connection = (
+                self._conn.execute("SELECT * FROM storage_active_connection WHERE id=1").fetchone()
+                if active else None
+            )
         if row is None:
-            return {"exists": False, "active_backend": "memory", "pending_backend": None, "status": "active", "config": {}, "secrets": {}}
-        encrypted = json.loads(row["secrets_json"] or "{}")
+            return {"exists": False, "active_backend": "mysql", "pending_backend": None, "status": "active", "config": {}, "secrets": {}}
+        connection = active_connection if active_connection is not None else row
+        encrypted = json.loads(connection["secrets_json"] or "{}")
         secrets: Dict[str, str] = {}
         for key, value in encrypted.items():
             try:
@@ -212,11 +226,15 @@ class ControlStore:
         return {
             "exists": True,
             "active_backend": row["active_backend"], "pending_backend": row["pending_backend"],
-            "status": row["status"], "config": json.loads(row["config_json"] or "{}"), "secrets": secrets,
+            "status": row["status"], "config": json.loads(connection["config_json"] or "{}"), "secrets": secrets,
         }
 
     def mark_storage_active(self, backend: str) -> None:
         with self._lock, self._conn:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO storage_active_connection(id, config_json, secrets_json)
+                   SELECT id, config_json, secrets_json FROM storage_config WHERE id=1"""
+            )
             self._conn.execute(
                 "UPDATE storage_config SET active_backend=?,pending_backend=NULL,status='active',updated_at=? WHERE id=1",
                 (backend, self._now()),

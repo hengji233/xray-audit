@@ -1,44 +1,44 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Xray Audit Dashboard</title>
+  <title>Xray Audit 仪表板</title>
   <link rel="stylesheet" href="/dashboard/style.css" />
 </head>
 <body>
   <header>
-    <h1>Xray Audit Dashboard</h1>
-    <div id="health">loading...</div>
+    <h1>Xray Audit 仪表板</h1>
+    <div id="health">加载中…</div>
   </header>
 
   <section>
-    <h2>Top Domains (5m)</h2>
+    <h2>访问域名排行（近 5 分钟）</h2>
     <table id="domains-table">
-      <thead><tr><th>Domain</th><th>Hits</th></tr></thead>
+      <thead><tr><th>域名</th><th>访问次数</th></tr></thead>
       <tbody></tbody>
     </table>
   </section>
 
   <section>
-    <h2>Active Users (30s)</h2>
+    <h2>活跃用户（近 30 秒）</h2>
     <table id="users-table">
-      <thead><tr><th>User</th><th>Last Seen (Unix)</th></tr></thead>
+      <thead><tr><th>用户</th><th>最后访问（Unix 时间戳）</th></tr></thead>
       <tbody></tbody>
     </table>
   </section>
 
   <section>
-    <h2>Recent Events (10s)</h2>
+    <h2>最近事件（近 10 秒）</h2>
     <table id="events-table">
       <thead>
       <tr>
-        <th>Time</th>
-        <th>Type</th>
-        <th>User</th>
-        <th>Destination</th>
-        <th>Status</th>
-        <th>Raw</th>
+        <th>时间</th>
+        <th>类型</th>
+        <th>用户</th>
+        <th>目标</th>
+        <th>状态</th>
+        <th>原始日志</th>
       </tr>
       </thead>
       <tbody></tbody>

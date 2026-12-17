@@ -5,9 +5,10 @@ import threading
 from dataclasses import replace
 from typing import Any, Dict
 
+import pymysql
+
 from .config import Settings
 from .control_store import ControlStore
-from .memory_storage import MemoryStorage
 from .storage_factory import check_storage_backend, create_storage_pair
 
 logger = logging.getLogger(__name__)
@@ -24,14 +25,12 @@ _CONTROL_METHODS = {
     "admin_user_bump_token_version", "admin_user_change_password", "auth_event_insert",
     "runtime_config_all", "runtime_config_upsert", "runtime_config_history",
 }
-_ERROR_METHODS = {"query_error_events", "error_summary_stats", "error_summary_payload"}
 
 
 class RoutedQueryService:
-    def __init__(self, control: ControlStore, audit_query: Any, error_query: MemoryStorage) -> None:
+    def __init__(self, control: ControlStore, audit_query: Any) -> None:
         self.control = control
         self._audit_query = audit_query
-        self._error_query = error_query
         self._lock = threading.RLock()
 
     def replace_audit_query(self, query: Any) -> None:
@@ -39,18 +38,18 @@ class RoutedQueryService:
             self._audit_query = query
 
     def __getattr__(self, name: str) -> Any:
-        target = self.control if name in _CONTROL_METHODS else self._error_query if name in _ERROR_METHODS else self._audit_query
+        target = self.control if name in _CONTROL_METHODS else self._audit_query
+        if target is None:
+            raise StorageUnavailable("MySQL connection failed")
         return getattr(target, name)
 
 
 class RoutedIngestor:
     """Persist collector cursors locally while routing audit events externally."""
 
-    def __init__(self, control: ControlStore, audit_ingestor: Any, error_storage: MemoryStorage) -> None:
+    def __init__(self, control: ControlStore, audit_ingestor: Any) -> None:
         self.control = control
         self._audit_ingestor = audit_ingestor
-        self.waiting_for_mysql = False
-        self._error_storage = error_storage
 
     def load_state(self, file_path: str):
         return self.control.load_state(file_path)
@@ -58,16 +57,23 @@ class RoutedIngestor:
     def save_state(self, file_path: str, inode: int | None, offset: int) -> None:
         self.control.save_state(file_path, inode, offset)
 
+    def _backend(self):
+        backend = self._audit_ingestor
+        if backend is None:
+            raise StorageUnavailable("MySQL connection failed")
+        return backend
+
+    def ensure_available(self) -> None:
+        self._backend()
+
     def ingest_events(self, events, node_id: str):
-        if self.waiting_for_mysql:
-            raise StorageUnavailable("MySQL unavailable; access events are pending")
-        return self._audit_ingestor.ingest_events(events, node_id)
+        return self._backend().ingest_events(events, node_id)
 
     def ingest_error_events(self, events, node_id: str):
-        return self._error_storage.ingest_error_events(events, node_id)
+        return self._backend().ingest_error_events(events, node_id)
 
     def prune_old_events(self, retention_days: int, delete_batch_size: int) -> int:
-        return self._audit_ingestor.prune_old_events(retention_days, delete_batch_size)
+        return self._backend().prune_old_events(retention_days, delete_batch_size)
 
     def close(self) -> None:
         return None
@@ -77,27 +83,22 @@ class StorageManager:
     def __init__(self, settings: Settings) -> None:
         self.base_settings = settings
         self.control = ControlStore(settings)
-        self._error_storage = MemoryStorage(settings)
         self._lock = threading.RLock()
         initial = self._settings_for_initial_backend(settings)
         self.configured_backend = initial.storage_backend
         self._mysql_recovery = None
         self._retry_stop = threading.Event()
         self._retry_thread: threading.Thread | None = None
+        self.active_settings = initial
         try:
             audit_ingestor, query = self._open_backend(initial)
-            self.active_settings = initial
         except Exception as error:
-            if initial.storage_backend != "mysql":
-                raise
-            self._log_mysql_failure("startup failed; serving memory queries while retrying", error)
+            self._log_mysql_failure("startup connection failed; retrying", error)
             self._mysql_recovery = initial
-            self.active_settings = replace(settings, storage_backend="memory")
-            audit_ingestor, query = create_storage_pair(self.active_settings)
+            audit_ingestor, query = None, None
         self._audit_ingestor = audit_ingestor
-        self.ingestor = RoutedIngestor(self.control, audit_ingestor, self._error_storage)
-        self.ingestor.waiting_for_mysql = self._mysql_recovery is not None
-        self.query = RoutedQueryService(self.control, query, self._error_storage)
+        self.ingestor = RoutedIngestor(self.control, audit_ingestor)
+        self.query = RoutedQueryService(self.control, query)
 
     @staticmethod
     def _log_mysql_failure(message: str, error: Exception) -> None:
@@ -109,7 +110,7 @@ class StorageManager:
     def _open_backend(settings: Settings):
         ingestor, query = create_storage_pair(settings)
         try:
-            query.collector_state(settings.log_path)
+            query.check_schema()
         except Exception:
             StorageManager._close_backend(ingestor, query)
             raise
@@ -117,7 +118,8 @@ class StorageManager:
 
     @staticmethod
     def _close_backend(ingestor, query) -> None:
-        ingestor.close()
+        if ingestor is not None:
+            ingestor.close()
         close = getattr(query, "close", None)
         if close and query is not ingestor:
             close()
@@ -146,24 +148,19 @@ class StorageManager:
                 self.query.replace_audit_query(query)
                 self.active_settings = candidate
                 self._mysql_recovery = None
-                self.ingestor.waiting_for_mysql = False
                 self._close_backend(old_ingestor, old_query)
                 logger.info("MySQL recovered; resuming access event ingestion")
                 return
 
     def _settings_for_initial_backend(self, settings: Settings) -> Settings:
-        saved = self.control.load_storage_config()
+        saved = self.control.load_storage_config(active=True)
         backend = saved["active_backend"] if saved["exists"] else settings.storage_backend
         backend = check_storage_backend(backend)
-        if backend not in {"memory", "mysql"}:
-            backend = "memory"
-        if backend == "memory":
-            return replace(settings, storage_backend="memory")
         return self._candidate_settings(backend, saved["config"], saved["secrets"])
 
     def _candidate_settings(self, backend: str, config: Dict[str, Any], secrets: Dict[str, str]) -> Settings:
-        if backend not in {"memory", "mysql"}:
-            raise ValueError("backend must be memory or mysql")
+        if backend != "mysql":
+            raise ValueError("backend must be mysql")
         values: Dict[str, Any] = {"storage_backend": backend}
         allowed = {
             "mysql_host", "mysql_port", "mysql_user", "mysql_db", "mysql_charset",
@@ -172,6 +169,16 @@ class StorageManager:
         if secrets.get("mysql_password"):
             values["mysql_password"] = secrets["mysql_password"]
         return replace(self.base_settings, **values)
+
+    def database_available(self) -> bool:
+        query = self.query._audit_query
+        if query is None:
+            return False
+        try:
+            query.check_schema()
+        except pymysql.MySQLError:
+            return False
+        return True
 
     def public_config(self) -> Dict[str, Any]:
         saved = self.control.load_storage_config()
@@ -182,32 +189,31 @@ class StorageManager:
             "mysql_user": saved["config"].get("mysql_user", defaults.mysql_user),
             "mysql_db": saved["config"].get("mysql_db", defaults.mysql_db),
             "mysql_charset": saved["config"].get("mysql_charset", defaults.mysql_charset),
-            "mysql_password_configured": bool(saved["secrets"].get("mysql_password")),
+            "mysql_password_configured": bool(saved["secrets"].get("mysql_password") or defaults.mysql_password),
         }
         pending_backend = saved["pending_backend"]
-        if pending_backend not in {"memory", "mysql"}:
+        if pending_backend != "mysql":
             pending_backend = None
+        available = self.database_available()
+        status = "pending" if pending_backend else "active"
         return {
-            "active_backend": self.active_settings.storage_backend,
+            "active_backend": "mysql" if available else None,
+            "database_available": available,
+            "database_error": None if available else "MySQL connection failed. Audit writes are paused.",
             "configured_backend": self.configured_backend,
             "pending_backend": pending_backend,
-            "status": saved["status"] if pending_backend else "active",
+            "status": status if available else "unavailable",
             "config": config,
-            "memory": {
-                "max_access_events": defaults.memory_max_access_events,
-                "max_error_events": defaults.memory_max_error_events,
-                "max_dns_events": defaults.memory_max_dns_events,
-                "persistent": False, "data_lost_on_restart": True,
-            },
         }
 
     def save_pending(self, backend: str, config: Dict[str, Any]) -> None:
-        if backend not in {"memory", "mysql"}:
-            raise ValueError("backend must be memory or mysql")
+        if backend != "mysql":
+            raise ValueError("backend must be mysql")
         password = config.get("mysql_password")
         secrets = {"mysql_password": str(password)} if password else {}
         plain = {key: value for key, value in config.items() if key != "mysql_password"}
-        self.control.save_storage_config(backend, plain, secrets)
+        with self._lock:
+            self.control.save_storage_config(backend, plain, secrets)
 
     def test(self, backend: str, config: Dict[str, Any] | None = None) -> None:
         saved = self.control.load_storage_config()
@@ -217,41 +223,28 @@ class StorageManager:
         if password:
             secrets["mysql_password"] = str(password)
         candidate = self._candidate_settings(backend, merged, secrets)
-        ingestor, query = create_storage_pair(candidate)
-        try:
-            query.collector_state(candidate.log_path)
-        finally:
-            ingestor.close()
-            close = getattr(query, "close", None)
-            if close:
-                close()
+        ingestor, query = self._open_backend(candidate)
+        self._close_backend(ingestor, query)
 
     def activate(self, backend: str) -> tuple[Settings, Any]:
-        saved = self.control.load_storage_config()
-        candidate = self._candidate_settings(backend, saved["config"], saved["secrets"])
-        new_ingestor, new_query = create_storage_pair(candidate)
-        try:
-            new_query.collector_state(candidate.log_path)
-        except Exception:
-            new_ingestor.close()
-            close = getattr(new_query, "close", None)
-            if close:
-                close()
-            raise
         with self._lock:
+            saved = self.control.load_storage_config()
+            candidate = self._candidate_settings(backend, saved["config"], saved["secrets"])
+            new_ingestor, new_query = self._open_backend(candidate)
+            try:
+                self.control.mark_storage_active(backend)
+            except Exception:
+                self._close_backend(new_ingestor, new_query)
+                raise
             old_ingestor = self._audit_ingestor
             old_query = self.query._audit_query
             self._audit_ingestor = new_ingestor
-            self.ingestor = RoutedIngestor(self.control, new_ingestor, self._error_storage)
+            self.ingestor = RoutedIngestor(self.control, new_ingestor)
             self.query.replace_audit_query(new_query)
             self.active_settings = candidate
             self.configured_backend = backend
             self._mysql_recovery = None
-            self.control.mark_storage_active(backend)
-        old_ingestor.close()
-        close = getattr(old_query, "close", None)
-        if close and old_query is not old_ingestor:
-            close()
+        self._close_backend(old_ingestor, old_query)
         return candidate, self.ingestor
 
     def close(self) -> None:
@@ -259,4 +252,3 @@ class StorageManager:
         with self._lock:
             self._mysql_recovery = None
             self._close_backend(self._audit_ingestor, self.query._audit_query)
-            self._error_storage.close()

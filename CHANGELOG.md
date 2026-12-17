@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
+### Changed
+- Persist access and error events in MySQL. Remove in-memory audit storage and report database outages explicitly.
+- Localize the administration console in Simplified Chinese and improve its responsive tables, time range controls, and pagination.
+- Preserve the active MySQL connection settings until saved changes are applied.
+
+### Operations
+- Apply `sql/schema.sql` before upgrading an existing MySQL deployment to create the error events table.
+- Switch any remaining Cloudflare D1 installations to MySQL before upgrading.
+
 ## [0.2.2] - 2026-11-13
 
 ### Fixed

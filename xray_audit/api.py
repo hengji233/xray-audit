@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from pymysql import MySQLError
 
 from .auth import AuthService, extract_client_ip, sanitize_user_agent, validate_password_strength
 from .collector import AuditCollector
@@ -20,7 +21,7 @@ from .config import INSTALLER_READINESS_PATH, Settings
 from .geoip import GeoIPService
 from .redis_cache import RedisCache
 from .runtime_config import RuntimeConfigManager
-from .storage_manager import StorageManager
+from .storage_manager import StorageManager, StorageUnavailable
 
 settings = Settings.from_env()
 storage_manager = StorageManager(settings)
@@ -83,7 +84,14 @@ class ApiMetrics:
 
 api_metrics = ApiMetrics()
 
-app = FastAPI(title="Xray Audit API", version="0.2.2")
+app = FastAPI(title="Xray Audit API", version="0.3.0")
+
+
+@app.exception_handler(StorageUnavailable)
+@app.exception_handler(MySQLError)
+async def database_unavailable(request: Request, error: Exception) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": "MySQL connection failed. Check database connectivity and schema."})
+
 
 _frontend_dist_dir = Path(__file__).resolve().parent / "frontend_dist"
 _dashboard_dir = Path(__file__).resolve().parent / "dashboard"
@@ -113,12 +121,12 @@ class GeoIPBatchRequest(BaseModel):
 
 
 class StorageConfigRequest(BaseModel):
-    backend: str = Field(pattern="^(memory|mysql)$")
+    backend: str = Field(pattern="^mysql$")
     config: Dict[str, Any] = Field(default_factory=dict)
 
 
 class StorageActivateRequest(BaseModel):
-    backend: str = Field(pattern="^(memory|mysql)$")
+    backend: str = Field(pattern="^mysql$")
 
 
 @app.on_event("startup")
@@ -369,6 +377,8 @@ def _validated_storage_config(values: Dict[str, Any]) -> Dict[str, Any]:
 
 def _storage_failure(err: Exception) -> HTTPException:
     # Connection libraries can include endpoints or credentials in exception text.
+    if isinstance(err, (MySQLError, StorageUnavailable)):
+        return HTTPException(status_code=503, detail="MySQL connection failed. Check database connectivity and schema.")
     return HTTPException(status_code=400, detail=f"storage operation failed ({type(err).__name__})")
 
 
@@ -465,7 +475,9 @@ def installer_readiness(request: Request) -> Response:
     supplied = request.headers.get("X-Audit-Installer-Token", "")
     if not token or not hmac.compare_digest(token.encode(), supplied.encode()):
         raise HTTPException(status_code=404)
-    _health_snapshot()
+    health = _health_snapshot()
+    if health.get("database_available") is False:
+        raise StorageUnavailable("MySQL connection failed")
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
@@ -490,13 +502,16 @@ def _health_snapshot() -> Dict[str, Any]:
     )
     alerts = _build_alerts(collector_lag_seconds=collector_lag_seconds, api_metrics_snapshot=api_metrics_snapshot)
 
+    database_available = storage_manager.database_available()
     return {
         "node_id": settings.node_id,
-        "storage_backend": storage_manager.active_settings.storage_backend,
+        "storage_backend": "mysql" if database_available else None,
+        "database_available": database_available,
+        "database_error": None if database_available else "MySQL connection failed. Audit writes are paused.",
         "storage_configured_backend": storage_manager.configured_backend,
         "collector_embedded": storage_manager.active_settings.collector_embedded,
-        "storage_persistent": storage_manager.active_settings.storage_backend != "memory",
-        "data_lost_on_restart": storage_manager.active_settings.storage_backend == "memory",
+        "storage_persistent": True,
+        "data_lost_on_restart": False,
         "log_path": settings.log_path,
         "error_log_path": settings.error_log_path,
         "log_file_status": {
@@ -756,16 +771,36 @@ def query_errors(
         "page": page,
         "page_size": page_size,
         "items": rows,
-        "persistent": False,
+        "persistent": True,
     }
 
 
 @app.get("/api/v1/errors/summary")
-def error_summary(request: Request, window: str = Query(default="1h")) -> Dict[str, Any]:
+def error_summary(
+    request: Request,
+    window: str = Query(default="1h"),
+    from_ts: str | None = Query(default=None, alias="from"),
+    to_ts: str | None = Query(default=None, alias="to"),
+    level: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    include_noise: bool = Query(default=True),
+    keyword: str | None = Query(default=None),
+) -> Dict[str, Any]:
     _require_user(request)
     seconds = _parse_window_to_seconds(window)
-    data = query_service.error_summary_stats(window_seconds=seconds)
-    return {"window": window, "persistent": False, **data}
+    if (from_ts is None) != (to_ts is None):
+        raise HTTPException(status_code=400, detail="from and to must be provided together")
+    dt_from = _parse_datetime_or_400(from_ts, "from") if from_ts is not None else None
+    dt_to = _parse_datetime_or_400(to_ts, "to") if to_ts is not None else None
+    if dt_from is not None and dt_to is not None:
+        _validate_time_range(dt_from, dt_to)
+    if level and level not in {"debug", "info", "warning", "error", "unknown"}:
+        raise HTTPException(status_code=400, detail="invalid level")
+    data = query_service.error_summary_stats(
+        window_seconds=seconds, dt_from=dt_from, dt_to=dt_to, level=level,
+        category=category, include_noise=include_noise, keyword=keyword,
+    )
+    return {"window": window, "persistent": True, **data}
 
 
 @app.post("/api/v1/geoip/batch")

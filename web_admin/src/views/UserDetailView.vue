@@ -1,52 +1,27 @@
 <template>
   <div>
-    <h1 class="page-title">User Detail</h1>
+    <router-link class="user-back" :to="{ path: '/users', query: route.query }">返回用户列表</router-link>
+    <h1 class="page-title user-title">{{ email }}</h1>
     <el-card class="page-card">
+      <el-alert v-if="queryError" :title="queryError" type="error" :closable="false" show-icon />
       <div class="toolbar">
-        <el-input :model-value="email" readonly style="width: 320px" />
-        <el-date-picker
-          v-model="timeRange"
-          type="datetimerange"
-          value-format="YYYY-MM-DDTHH:mm:ss"
-          range-separator="to"
-          start-placeholder="From"
-          end-placeholder="To"
-        />
-        <el-button type="primary" :loading="loading" @click="fetchRows">Search</el-button>
+        <AuditTimeRange v-model="timeRange" v-model:preset="draftHours" :use-utc="ui.useUtc" />
+        <el-button type="primary" :loading="loading" @click="search">查询</el-button>
       </div>
 
-      <el-table :data="rows" border size="small" height="520">
-        <el-table-column label="Time" min-width="180">
-          <template #default="{ row }">{{ formatDateTime(row.event_time, ui.useUtc) }}</template>
-        </el-table-column>
-        <el-table-column prop="src" label="Source" min-width="160" />
-        <el-table-column label="Source Geo" min-width="220">
-          <template #default="{ row }">{{ geoForRow(row) }}</template>
-        </el-table-column>
-        <el-table-column prop="dest_host" label="Domain/Host" min-width="200" />
-        <el-table-column prop="dest_port" label="Port" width="90" />
-        <el-table-column prop="protocol" label="Protocol" width="110" />
-        <el-table-column prop="status" label="Status" width="100" />
-        <el-table-column prop="detour" label="Detour" min-width="220" />
-      </el-table>
+      <AccessEventTable :rows="rows" :loading="loading" :use-utc="ui.useUtc" :geo-for-row="geoForRow" />
 
-      <div class="section-gap">
-        <el-pagination
-          background
-          layout="total, sizes, prev, pager, next"
-          :total="total"
-          :page-size="pageSize"
-          :current-page="page"
-          :page-sizes="[20, 50, 100, 200]"
-          @update:page-size="onPageSizeChange"
-          @update:current-page="onPageChange"
-        />
-      </div>
+      <ResultPagination :total="total" :page="page" :page-size="pageSize"
+        @page="onPageChange" @size="onPageSizeChange" />
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
+import AuditTimeRange from "@/components/AuditTimeRange.vue";
+import ResultPagination from "@/components/ResultPagination.vue";
+import AccessEventTable from "@/components/AccessEventTable.vue";
+import { apiErrorMessage } from "@/api/client";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -54,33 +29,43 @@ import { geoipBatch, userVisits } from "@/api/audit";
 import type { AccessEventRow } from "@/types";
 import { useUiStore } from "@/stores/ui";
 import { parseSourceIp } from "@/utils/net";
-import { formatDateTime, getPickerRange, pickerRangeToUtcIso } from "@/utils/time";
+import { getRangeIso, isValidRange, rangeFromQuery } from "@/utils/time";
 
 const route = useRoute();
 const ui = useUiStore();
 const email = computed(() => String(route.params.email || ""));
-const timeRange = ref<[string, string]>(getPickerRange(24));
+const timeRange = ref<[string, string]>(getRangeIso(24));
+const draftHours = ref<number | undefined>(24);
 const rows = ref<AccessEventRow[]>([]);
 const total = ref(0);
 const page = ref(1);
 const pageSize = ref(50);
 const loading = ref(false);
+const queryError = ref("");
 const geoMap = ref<Record<string, string>>({});
 
 let requestId = 0;
+let submittedRange = timeRange.value;
+
+function search() {
+  if (!isValidRange(timeRange.value)) {
+    ElMessage.error("请选择有效的起止时间。开始时间不能晚于结束时间。");
+    return;
+  }
+  submittedRange = [...timeRange.value];
+  page.value = 1;
+  void fetchRows();
+}
 
 async function fetchRows() {
   if (!email.value) {
     return;
   }
-  if (!timeRange.value || timeRange.value.length !== 2) {
-    ElMessage.error("Time range is required");
-    return;
-  }
   const id = ++requestId;
   loading.value = true;
+  queryError.value = "";
   try {
-    const [from, to] = pickerRangeToUtcIso(timeRange.value);
+    const [from, to] = submittedRange;
     const data = await userVisits(email.value, {
       from,
       to,
@@ -88,23 +73,36 @@ async function fetchRows() {
       page_size: pageSize.value,
     });
     if (id !== requestId) return;
+    const lastPage = Math.max(1, Math.ceil(data.total / pageSize.value));
+    if (page.value > lastPage) {
+      page.value = lastPage;
+      void fetchRows();
+      return;
+    }
     rows.value = data.items;
     geoMap.value = {};
     total.value = data.total;
-    await hydrateGeo(data.items, id);
+    void hydrateGeo(data.items, id);
   } catch (error) {
-    if (id === requestId) ElMessage.error("Failed to query user visits");
+    if (id === requestId) {
+      rows.value = [];
+      total.value = 0;
+      page.value = 1;
+      queryError.value = apiErrorMessage(error, "查询用户访问记录失败");
+    }
   } finally {
     if (id === requestId) loading.value = false;
   }
 }
 
 function onPageChange(nextPage: number) {
+  if (nextPage === page.value) return;
   page.value = nextPage;
   fetchRows();
 }
 
 function onPageSizeChange(nextSize: number) {
+  if (nextSize === pageSize.value) return;
   pageSize.value = nextSize;
   page.value = 1;
   fetchRows();
@@ -120,7 +118,7 @@ async function hydrateGeo(items: AccessEventRow[], id: number) {
     const geo = await geoipBatch(ips);
     const mapped: Record<string, string> = {};
     for (const [ip, item] of Object.entries(geo)) {
-      mapped[ip] = item.label || item.addr || "unknown";
+      mapped[ip] = item.label || item.addr || "未知";
     }
     if (id === requestId) geoMap.value = mapped;
   } catch (error) {
@@ -136,7 +134,11 @@ function geoForRow(row: AccessEventRow): string {
   return geoMap.value[ip] || "-";
 }
 
-watch(email, () => {
+watch([email, () => route.query.from, () => route.query.to], () => {
+  const restoredRange = rangeFromQuery(route.query.from, route.query.to);
+  timeRange.value = restoredRange ?? getRangeIso(24);
+  draftHours.value = restoredRange ? undefined : 24;
+  submittedRange = timeRange.value;
   requestId++;
   loading.value = false;
   page.value = 1;
@@ -150,3 +152,8 @@ onUnmounted(() => {
   requestId++;
 });
 </script>
+
+<style scoped>
+.user-back { display: inline-block; margin-bottom: 8px; color: #174eae; }
+.user-title { overflow-wrap: anywhere; }
+</style>

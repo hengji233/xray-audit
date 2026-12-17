@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory } from "vue-router";
+﻿import { createRouter, createWebHistory } from "vue-router";
 import OverviewView from "@/views/OverviewView.vue";
 import EventsView from "@/views/EventsView.vue";
 import ErrorsView from "@/views/ErrorsView.vue";
@@ -16,7 +16,7 @@ const router = createRouter({
     { path: "/events", component: EventsView },
     { path: "/errors", component: ErrorsView },
     { path: "/users", component: UsersView },
-    { path: "/users/:email", component: UserDetailView },
+    { path: "/users/:email", name: "user-detail", component: UserDetailView },
     { path: "/settings", component: SettingsView },
     { path: "/system", component: SystemView },
   ],

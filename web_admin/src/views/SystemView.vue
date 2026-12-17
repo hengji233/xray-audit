@@ -1,44 +1,45 @@
 <template>
   <div>
-    <h1 class="page-title">System</h1>
+    <h1 class="page-title">系统</h1>
     <el-card class="page-card">
       <div class="toolbar">
-        <el-button type="primary" :loading="loading" @click="reload">Refresh</el-button>
+        <el-button type="primary" :loading="loading" @click="reload">刷新</el-button>
       </div>
 
+      <el-alert v-if="data?.database_error" :title="translateApiDetail(data.database_error)" type="error" :closable="false" show-icon />
       <div class="metric-grid">
         <div class="metric-item">
-          <div class="metric-label">Node</div>
+          <div class="metric-label">节点</div>
           <div class="metric-value" style="font-size: 20px">{{ data?.node_id || "-" }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">Collector Embedded</div>
-          <div class="metric-value" style="font-size: 20px">{{ data?.collector_embedded ? "Yes" : "No" }}</div>
+          <div class="metric-label">内嵌采集器</div>
+          <div class="metric-value" style="font-size: 20px">{{ data?.collector_embedded ? "是" : "否" }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">Storage</div>
-          <div class="metric-value" style="font-size: 20px">{{ data?.storage_backend?.toUpperCase() || "-" }}</div>
+          <div class="metric-label">数据库</div>
+          <div class="metric-value" style="font-size: 20px">{{ data ? (data.database_available ? "MySQL 已连接" : "不可用") : "—" }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">Now</div>
+          <div class="metric-label">最近成功写入</div>
           <div class="metric-value" style="font-size: 20px">
-            {{ data?.now ? formatDateTime(data.now, ui.useUtc) : "-" }}
+            {{ lastFlush }}
           </div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">Collector Lag (s)</div>
+          <div class="metric-label">采集延迟（秒）</div>
           <div class="metric-value" style="font-size: 20px">{{ collectorLag }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">API 5xx / 5m</div>
+          <div class="metric-label">近 5 分钟 API 5xx 次数</div>
           <div class="metric-value" style="font-size: 20px">{{ api5xx5m }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">API 5xx Rate / 5m</div>
+          <div class="metric-label">近 5 分钟 API 5xx 比例</div>
           <div class="metric-value" style="font-size: 20px">{{ api5xxRate5m }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">Collector DB Write Fail</div>
+          <div class="metric-label">数据库写入失败次数</div>
           <div class="metric-value" style="font-size: 20px">{{ dbWriteFailTotal }}</div>
         </div>
       </div>
@@ -47,7 +48,7 @@
         <el-alert
           v-for="alert in data?.alerts || []"
           :key="`${alert.code}:${alert.message}`"
-          :title="`${alert.code}: ${alert.message}`"
+          :title="translateApiDetail(alert.message)"
           :type="alert.severity === 'critical' ? 'error' : 'warning'"
           show-icon
           :closable="false"
@@ -55,7 +56,8 @@
         />
       </div>
 
-      <div class="section-gap">
+      <details class="section-gap">
+        <summary>原始诊断数据</summary>
         <el-input
           type="textarea"
           :rows="20"
@@ -63,12 +65,13 @@
           readonly
           style="font-family: Consolas, monospace"
         />
-      </div>
+      </details>
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
+import { apiErrorMessage, translateApiDetail } from "@/api/client";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { fetchHealth } from "@/api/audit";
@@ -81,6 +84,10 @@ const data = ref<HealthResponse | null>(null);
 const loading = ref(false);
 let timer: number | undefined;
 
+const lastFlush = computed(() => {
+  const value = data.value?.local_stats?.last_flush_time;
+  return typeof value === "string" && value ? formatDateTime(value, ui.useUtc) : "—";
+});
 const prettyJson = computed(() => JSON.stringify(data.value, null, 2));
 const collectorLag = computed(() => {
   const value = data.value?.collector_lag_seconds;
@@ -120,7 +127,7 @@ async function reload() {
   try {
     data.value = await fetchHealth();
   } catch (error) {
-    ElMessage.error("Failed to load system data");
+    ElMessage.error("加载系统数据失败");
   } finally {
     loading.value = false;
   }

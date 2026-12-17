@@ -15,7 +15,9 @@ export interface AccessEventRow {
 
 export interface HealthResponse {
   node_id: string;
-  storage_backend: "mysql" | string;
+  storage_backend: "mysql" | null;
+  database_available: boolean;
+  database_error: string | null;
   collector_embedded: boolean;
   log_path: string;
   error_log_path?: string;
@@ -149,7 +151,7 @@ export interface RuntimeConfigHistoryItem {
   changed_at: string;
 }
 
-export type StorageBackend = "memory" | "mysql";
+export type StorageBackend = "mysql";
 
 export interface StorageConnectionConfig {
   mysql_host: string;
@@ -167,18 +169,22 @@ export interface StorageConfigPayload {
 }
 
 export interface StorageConfigResponse {
-  active_backend: StorageBackend;
+  active_backend: StorageBackend | null;
+  configured_backend: StorageBackend;
+  database_available: boolean;
+  database_error: string | null;
   pending_backend: StorageBackend | null;
   status: unknown;
   config: StorageConnectionConfig;
-  memory: Record<string, unknown>;
 }
 
 export interface StorageStatusResponse {
-  active_backend?: StorageBackend;
+  active_backend?: StorageBackend | null;
+  configured_backend?: StorageBackend;
+  database_available?: boolean;
+  database_error?: string | null;
   pending_backend?: StorageBackend | null;
   status?: unknown;
-  memory?: Record<string, unknown>;
   [key: string]: unknown;
 }
 

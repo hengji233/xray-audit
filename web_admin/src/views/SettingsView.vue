@@ -1,18 +1,24 @@
 <template>
   <div>
-    <h1 class="page-title">Settings</h1>
+    <h1 class="page-title">设置</h1>
     <el-alert
       v-if="forcePasswordChange"
-      title="Password change required: update your admin password before using other pages."
+      title="请先修改管理员密码，再使用其他页面。"
       type="warning"
       show-icon
       :closable="false"
       class="section-gap"
     />
-    <el-card v-if="!forcePasswordChange" class="page-card">
+    <el-tabs v-if="!forcePasswordChange" v-model="settingsTab">
+      <el-tab-pane name="runtime" label="运行配置" />
+      <el-tab-pane name="database" label="MySQL" />
+      <el-tab-pane v-if="auth.authEnabled" name="account" label="账户" />
+      <el-tab-pane name="history" label="变更历史" />
+    </el-tabs>
+    <el-card v-if="!forcePasswordChange" v-show="settingsTab === 'runtime'" class="page-card">
       <div class="toolbar">
-        <el-button type="primary" :loading="loadingSave" :disabled="forcePasswordChange" @click="save">Save</el-button>
-        <el-button :loading="loadingBase" @click="reload">Reload</el-button>
+        <el-button type="primary" :loading="loadingSave" :disabled="forcePasswordChange" @click="save">保存</el-button>
+        <el-button :loading="loadingBase" @click="reload">重新加载</el-button>
       </div>
 
       <el-collapse v-model="activeGroups">
@@ -22,8 +28,8 @@
           </template>
           <div class="group-grid">
             <div v-for="item in group.items" :key="item.config_key" class="setting-item">
-              <div class="setting-key">{{ item.label }}</div>
-              <div class="setting-desc">{{ item.description }}</div>
+              <div class="setting-key">{{ runtimeLabels[item.config_key]?.label ?? item.label }}</div>
+              <div class="setting-desc">{{ runtimeLabels[item.config_key]?.description ?? item.description }}</div>
               <div class="setting-row">
                 <component
                   :is="inputComponent(item)"
@@ -34,14 +40,14 @@
                   <el-option
                     v-for="option in item.options || []"
                     :key="option"
-                    :label="option"
+                    :label="eventLabel(option)"
                     :value="option"
                   />
                 </component>
               </div>
               <div class="setting-meta">
                 <el-tag size="small" effect="plain">{{ currentSource(item.config_key) }}</el-tag>
-                <span>Key: {{ item.config_key }}</span>
+                <span>配置键 {{ item.config_key }}</span>
               </div>
             </div>
           </div>
@@ -49,27 +55,40 @@
       </el-collapse>
     </el-card>
 
-    <el-card v-if="!forcePasswordChange" v-loading="storageLoading" class="page-card section-gap">
+    <el-card v-if="!forcePasswordChange" v-show="settingsTab === 'database'" v-loading="storageLoading" class="page-card">
       <template #header>
         <div class="section-header">
-          <strong>Storage</strong>
-          <el-button size="small" :loading="storageStatusLoading" @click="loadStorageStatus">Refresh status</el-button>
+          <strong>MySQL 连接</strong>
+          <el-button size="small" :loading="storageStatusLoading" @click="loadStorageStatus">刷新状态</el-button>
         </div>
       </template>
 
+      <el-alert
+        v-if="currentStorage?.database_error"
+        :title="translateApiDetail(currentStorage.database_error)"
+        type="error"
+        :closable="false"
+        show-icon
+      />
       <div class="storage-summary">
         <div>
-          <span class="summary-label">Active</span>
-          <el-tag type="success" effect="plain">{{ storageConfig?.active_backend || "unknown" }}</el-tag>
+          <span class="summary-label">已配置</span>
+          <el-tag effect="plain">{{ currentStorage?.configured_backend || "MySQL" }}</el-tag>
         </div>
         <div>
-          <span class="summary-label">Pending</span>
-          <el-tag :type="storageConfig?.pending_backend ? 'warning' : 'info'" effect="plain">
-            {{ storageConfig?.pending_backend || "none" }}
+          <span class="summary-label">当前生效</span>
+          <el-tag :type="currentStorage?.active_backend ? 'success' : 'info'" effect="plain">
+            {{ currentStorage?.active_backend || "不可用" }}
           </el-tag>
         </div>
         <div>
-          <span class="summary-label">Status</span>
+          <span class="summary-label">待应用</span>
+          <el-tag :type="storageConfig?.pending_backend ? 'warning' : 'info'" effect="plain">
+            {{ storageConfig?.pending_backend || "无" }}
+          </el-tag>
+        </div>
+        <div>
+          <span class="summary-label">状态</span>
           <span>{{ storageStatusText }}</span>
         </div>
       </div>
@@ -77,68 +96,54 @@
       <el-divider />
 
       <el-form label-position="top" class="storage-form">
-        <el-form-item label="Backend">
-          <el-radio-group v-model="storageBackend">
-            <el-radio-button value="memory">Memory</el-radio-button>
-            <el-radio-button value="mysql">MySQL</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-
-        <div v-if="storageBackend === 'mysql'" class="storage-fields">
-          <el-form-item label="Host">
+        <div class="storage-fields">
+          <el-form-item label="主机">
             <el-input v-model="storageForm.mysql_host" placeholder="127.0.0.1" />
           </el-form-item>
-          <el-form-item label="Port">
+          <el-form-item label="端口">
             <el-input-number v-model="storageForm.mysql_port" :min="1" :max="65535" controls-position="right" />
           </el-form-item>
-          <el-form-item label="User">
+          <el-form-item label="用户">
             <el-input v-model="storageForm.mysql_user" />
           </el-form-item>
-          <el-form-item label="Database">
+          <el-form-item label="数据库">
             <el-input v-model="storageForm.mysql_db" />
           </el-form-item>
-          <el-form-item label="Charset">
+          <el-form-item label="字符集">
             <el-input v-model="storageForm.mysql_charset" placeholder="utf8mb4" />
           </el-form-item>
           <el-form-item>
             <template #label>
-              Password
-              <el-tag v-if="storageForm.mysql_password_configured" type="success" size="small" effect="plain">Configured</el-tag>
+              密码
+              <el-tag v-if="storageForm.mysql_password_configured" type="success" size="small" effect="plain">已配置</el-tag>
             </template>
             <el-input
               v-model="storageSecrets.mysql_password"
               type="password"
               show-password
               autocomplete="new-password"
-              placeholder="Leave blank to keep the current password"
+              placeholder="留空则保留当前密码"
             />
           </el-form-item>
         </div>
 
-        <el-alert
-          v-else
-          title="Memory storage does not require connection settings."
-          type="info"
-          :closable="false"
-          show-icon
-        />
       </el-form>
 
       <div class="storage-actions">
-        <el-button type="primary" :loading="storageSaving" @click="saveStorage">Save storage config</el-button>
-        <el-button :loading="storageTesting" @click="testStorage">Test connection</el-button>
+        <el-button :loading="storageTesting" @click="testStorage">测试连接</el-button>
+        <el-button type="primary" :loading="storageSaving" @click="saveStorage">保存配置</el-button>
         <el-button
           type="warning"
           plain
           :loading="storageActivating"
-          :disabled="storageConfig?.active_backend === storageBackend"
+          :disabled="!storageConfig?.pending_backend"
           @click="confirmActivateStorage"
         >
-          Activate {{ storageBackend }}
+          应用已保存配置
         </el-button>
       </div>
 
-      <el-divider content-position="left">Runtime status</el-divider>
+      <el-divider content-position="left">运行状态</el-divider>
       <el-descriptions :column="2" border size="small" class="status-details">
         <el-descriptions-item v-for="entry in storageStatusEntries" :key="entry.key" :label="entry.label">
           {{ entry.value }}
@@ -146,54 +151,48 @@
       </el-descriptions>
     </el-card>
 
-    <el-card v-if="auth.authEnabled" class="page-card section-gap">
-      <template #header>Change Password</template>
+    <el-card v-if="auth.authEnabled" v-show="forcePasswordChange || settingsTab === 'account'" class="page-card">
+      <template #header>修改密码</template>
       <div class="toolbar">
         <el-input
           v-model="passwordForm.oldPassword"
           type="password"
           show-password
-          placeholder="Old password"
+          placeholder="当前密码"
           style="width: 220px"
         />
         <el-input
           v-model="passwordForm.newPassword"
           type="password"
           show-password
-          placeholder="New password"
+          placeholder="新密码"
           style="width: 240px"
         />
-        <el-button type="primary" :loading="passwordSaving" @click="submitChangePassword">Update Password</el-button>
+        <el-button type="primary" :loading="passwordSaving" @click="submitChangePassword">更新密码</el-button>
       </div>
     </el-card>
 
-    <el-card v-if="!forcePasswordChange" class="page-card section-gap">
-      <template #header>Config History</template>
+    <el-card v-if="!forcePasswordChange" v-show="settingsTab === 'history'" class="page-card">
+      <template #header>配置变更历史</template>
       <el-table :data="historyRows" border size="small" height="340">
-        <el-table-column prop="changed_at" label="Time" min-width="180" />
-        <el-table-column prop="changed_by" label="By" width="120" />
-        <el-table-column prop="source_ip" label="Source IP" width="140" />
-        <el-table-column prop="config_key" label="Config Key" min-width="220" />
-        <el-table-column prop="old_value_json" label="Old" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="new_value_json" label="New" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="changed_at" label="时间" min-width="180" />
+        <el-table-column prop="changed_by" label="操作人" width="120" />
+        <el-table-column prop="source_ip" label="来源 IP" width="140" />
+        <el-table-column prop="config_key" label="配置键" min-width="220" />
+        <el-table-column prop="old_value_json" label="旧值" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="new_value_json" label="新值" min-width="220" show-overflow-tooltip />
       </el-table>
-      <div class="section-gap">
-        <el-pagination
-          background
-          layout="total, sizes, prev, pager, next"
-          :total="historyTotal"
-          :page-size="historyPageSize"
-          :current-page="historyPage"
-          :page-sizes="[20, 50, 100]"
-          @update:page-size="onHistoryPageSizeChange"
-          @update:current-page="onHistoryPageChange"
-        />
-      </div>
+      <ResultPagination :total="historyTotal" :page="historyPage" :page-size="historyPageSize" :sizes="[20, 50, 100]"
+        @page="onHistoryPageChange" @size="onHistoryPageSizeChange" />
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
+import { apiErrorMessage, translateApiDetail } from "@/api/client";
+import { eventLabel } from "@/utils/labels";
+import { runtimeGroups, runtimeLabels } from "@/utils/runtimeLabels";
+import ResultPagination from "@/components/ResultPagination.vue";
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -233,6 +232,7 @@ const values = reactive<Record<string, unknown>>({});
 const loadingBase = ref(false);
 const loadingSave = ref(false);
 const passwordSaving = ref(false);
+const settingsTab = ref("runtime");
 const activeGroups = ref<string[]>([]);
 const auth = useAuthStore();
 const route = useRoute();
@@ -251,7 +251,8 @@ const historyPage = ref(1);
 const historyPageSize = ref(50);
 const storageConfig = ref<StorageConfigResponse | null>(null);
 const storageStatus = ref<StorageStatusResponse>({});
-const storageBackend = ref<StorageBackend>("memory");
+const storageBackend: StorageBackend = "mysql";
+const currentStorage = computed(() => storageStatus.value.database_available === undefined ? storageConfig.value : storageStatus.value);
 const storageLoading = ref(false);
 const storageStatusLoading = ref(false);
 const storageSaving = ref(false);
@@ -273,15 +274,15 @@ const storageStatusEntries = computed(() => {
   delete details.active_backend;
   delete details.pending_backend;
   delete details.status;
-  if (!Object.keys(details).length && storageConfig.value?.memory) {
-    details.memory = storageConfig.value.memory;
-  }
+  delete details.config;
+  delete details.database_error;
+  delete details.configured_backend;
   const entries = Object.entries(details).map(([key, value]) => ({
     key,
-    label: key.replace(/_/g, " "),
+    label: key === "database_available" ? "数据库可连接" : key,
     value: formatStatusValue(value),
   }));
-  return entries.length ? entries : [{ key: "status", label: "status", value: storageStatusText.value }];
+  return entries.length ? entries : [{ key: "status", label: "状态", value: storageStatusText.value }];
 });
 
 const groupedItems = computed<GroupBlock[]>(() => {
@@ -290,7 +291,7 @@ const groupedItems = computed<GroupBlock[]>(() => {
     if (!grouped[item.group]) {
       grouped[item.group] = {
         group: item.group,
-        label: item.group_label || item.group,
+        label: runtimeGroups[item.group] || item.group_label || item.group,
         items: [],
       };
     }
@@ -314,7 +315,7 @@ function inputComponent(item: RuntimeConfigSchemaItem): string {
 
 function inputProps(item: RuntimeConfigSchemaItem): Record<string, unknown> {
   if (item.value_type === "bool") {
-    return { "inline-prompt": true, "active-text": "On", "inactive-text": "Off" };
+    return { "inline-prompt": true, "active-text": "开启", "inactive-text": "关闭" };
   }
   if (item.value_type === "enum") {
     return { clearable: false };
@@ -341,15 +342,19 @@ function inputProps(item: RuntimeConfigSchemaItem): Record<string, unknown> {
 function currentSource(configKey: string): string {
   const row = currentItems.value.find((x) => x.config_key === configKey);
   if (!row) {
-    return "unknown";
+    return "未知";
   }
-  return row.source === "db" ? "db override" : "env default";
+  return row.source === "db" ? "数据库覆盖" : "环境变量默认值";
 }
 
 function formatStatusValue(value: unknown): string {
   if (value === null || value === undefined || value === "") {
-    return "unknown";
+    return "未知";
   }
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (value === "active") return "已生效";
+  if (value === "pending") return "待应用";
+  if (value === "unavailable") return "不可用";
   if (typeof value === "object") {
     return JSON.stringify(value);
   }
@@ -358,36 +363,30 @@ function formatStatusValue(value: unknown): string {
 
 function applyStorageConfig(data: StorageConfigResponse) {
   storageConfig.value = data;
-  storageBackend.value = data.pending_backend || data.active_backend;
   Object.assign(storageForm, data.config);
   storageSecrets.mysql_password = "";
 }
 
 function storagePayload(): StorageConfigPayload {
-  const config: Partial<StorageConnectionConfig> = {};
-  if (storageBackend.value === "mysql") {
-    Object.assign(config, {
-      mysql_host: storageForm.mysql_host,
-      mysql_port: storageForm.mysql_port,
-      mysql_user: storageForm.mysql_user,
-      mysql_db: storageForm.mysql_db,
-      mysql_charset: storageForm.mysql_charset,
-    });
-    if (storageSecrets.mysql_password) {
-      config.mysql_password = storageSecrets.mysql_password;
-    }
-  }
-  return { backend: storageBackend.value, config };
+  const config: Partial<StorageConnectionConfig> = {
+    mysql_host: storageForm.mysql_host,
+    mysql_port: storageForm.mysql_port,
+    mysql_user: storageForm.mysql_user,
+    mysql_db: storageForm.mysql_db,
+    mysql_charset: storageForm.mysql_charset,
+  };
+  if (storageSecrets.mysql_password) config.mysql_password = storageSecrets.mysql_password;
+  return { backend: storageBackend, config };
 }
 
 async function loadStorage() {
   storageLoading.value = true;
   try {
-    const [config, status] = await Promise.all([getStorageConfig(), getStorageStatus()]);
+    const config = await getStorageConfig();
     applyStorageConfig(config);
-    storageStatus.value = status;
-  } catch (error: any) {
-    ElMessage.error(String(error?.response?.data?.detail || "Failed to load storage settings"));
+    storageStatus.value = { ...config };
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, "加载存储设置失败"));
   } finally {
     storageLoading.value = false;
   }
@@ -397,8 +396,8 @@ async function loadStorageStatus() {
   storageStatusLoading.value = true;
   try {
     storageStatus.value = await getStorageStatus();
-  } catch (error: any) {
-    ElMessage.error(String(error?.response?.data?.detail || "Failed to load storage status"));
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, "加载存储状态失败"));
   } finally {
     storageStatusLoading.value = false;
   }
@@ -409,9 +408,9 @@ async function saveStorage() {
   try {
     applyStorageConfig(await updateStorageConfig(storagePayload()));
     await loadStorageStatus();
-    ElMessage.success("Storage configuration saved");
-  } catch (error: any) {
-    ElMessage.error(String(error?.response?.data?.detail || "Storage save failed"));
+    ElMessage.success("已保存存储配置");
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, "保存存储配置失败"));
   } finally {
     storageSaving.value = false;
   }
@@ -420,10 +419,10 @@ async function saveStorage() {
 async function testStorage() {
   storageTesting.value = true;
   try {
-    const result = await testStorageConnection(storagePayload());
-    ElMessage.success(result.message || "Storage connection succeeded");
-  } catch (error: any) {
-    ElMessage.error(String(error?.response?.data?.detail || "Storage connection failed"));
+    await testStorageConnection(storagePayload());
+    ElMessage.success("MySQL 连接成功");
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, "MySQL 连接失败"));
   } finally {
     storageTesting.value = false;
   }
@@ -432,20 +431,20 @@ async function testStorage() {
 async function confirmActivateStorage() {
   try {
     await ElMessageBox.confirm(
-      `Activate ${storageBackend.value} storage? This changes the backend used by the service.`,
-      "Confirm storage activation",
-      { type: "warning", confirmButtonText: "Activate", cancelButtonText: "Cancel" }
+      "确定应用已保存的 MySQL 连接配置吗？",
+      "确认应用 MySQL 配置",
+      { type: "warning", confirmButtonText: "应用", cancelButtonText: "取消" }
     );
   } catch {
     return;
   }
   storageActivating.value = true;
   try {
-    const result = await activateStorage(storageBackend.value);
+    await activateStorage(storageBackend);
     await loadStorage();
-    ElMessage.success(result.message || `${storageBackend.value} storage activated`);
-  } catch (error: any) {
-    ElMessage.error(String(error?.response?.data?.detail || "Storage activation failed"));
+    ElMessage.success("MySQL 配置已生效");
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, "应用存储配置失败"));
   } finally {
     storageActivating.value = false;
   }
@@ -460,10 +459,9 @@ async function reload() {
     for (const row of current) {
       values[row.config_key] = row.value;
     }
-    activeGroups.value = Array.from(new Set(schema.map((x) => x.group)));
     await loadHistory();
   } catch {
-    ElMessage.error("Failed to load settings");
+    ElMessage.error("加载设置失败");
   } finally {
     loadingBase.value = false;
   }
@@ -478,11 +476,10 @@ async function save() {
     }
     const updated = await updateConfigCurrent(payload);
     currentItems.value = updated;
-    ElMessage.success("Saved and hot-applied");
+    ElMessage.success("已保存并即时生效");
     await loadHistory();
-  } catch (error: any) {
-    const detail = error?.response?.data?.detail;
-    ElMessage.error(detail ? String(detail) : "Save failed");
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, "保存失败"));
   } finally {
     loadingSave.value = false;
   }
@@ -490,7 +487,7 @@ async function save() {
 
 async function submitChangePassword() {
   if (!passwordForm.oldPassword || !passwordForm.newPassword) {
-    ElMessage.error("Old and new password are required");
+    ElMessage.error("请输入当前密码和新密码");
     return;
   }
   passwordSaving.value = true;
@@ -503,10 +500,9 @@ async function submitChangePassword() {
     }
     passwordForm.oldPassword = "";
     passwordForm.newPassword = "";
-    ElMessage.success("Password updated");
-  } catch (error: any) {
-    const detail = String(error?.response?.data?.detail || "");
-    ElMessage.error(detail || "Password update failed");
+    ElMessage.success("密码已更新");
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, "修改密码失败"));
   } finally {
     passwordSaving.value = false;
   }

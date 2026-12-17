@@ -97,15 +97,21 @@ def test_mysql_ingest_writes_only_access_v2_fields() -> None:
     assert len(rows[0][11]) == 16
 
 
-def test_mysql_dns_and_error_events_do_not_touch_database() -> None:
+def test_mysql_error_events_are_persisted_while_dns_is_ignored() -> None:
     dns = parse_line("2026/08/10 10:00:01 dns got answer: example.com -> [1.2.3.4] 1ms")
     error = parse_error_line("2026/08/10 10:00:02 [Warning] transport/internet: test")
     assert dns is not None and error is not None
 
-    ingestor = MySQLIngestor.__new__(MySQLIngestor)
-    ingestor._ensure_conn = lambda: (_ for _ in ()).throw(AssertionError("database accessed"))
+    cursor = FakeCursor()
+    ingestor = _ingestor(cursor)
     assert ingestor.ingest_events([dns], "node-a") == {"raw": 0, "access": 0, "dns": 0}
-    assert ingestor.ingest_error_events([error], "node-a") == 0
+    assert not cursor.executemany_calls
+    assert ingestor.ingest_error_events([error], "node-a") == 1
+    sql, rows = cursor.executemany_calls[0]
+    assert "INSERT INTO audit_error_events" in sql
+    assert "ON DUPLICATE KEY UPDATE" in sql
+    assert rows[0][-2:] == (error.raw_hash, "node-a")
+    assert ingestor.conn.commits == 1
 
 
 def test_mysql_query_events_uses_access_table_and_v2_fields() -> None:
@@ -129,24 +135,23 @@ def test_mysql_query_events_uses_access_table_and_v2_fields() -> None:
     assert "node_id" in sql
 
 
-def test_mysql_error_queries_return_empty_without_connection() -> None:
-    service = AuditQueryService.__new__(AuditQueryService)
-    service._conn = lambda: (_ for _ in ()).throw(AssertionError("database accessed"))
-    now = datetime(2026, 8, 10, 10, 0, 0)
+def test_mysql_error_query_and_summary_use_same_filters() -> None:
+    cursor = FakeCursor(fetch_rows=[{"total": 1}, [{"id": 7}], {"total": 1}, [{"category": "tls", "hits": 1}]])
+    service = _query_service(cursor)
+    start = datetime(2026, 8, 10, 9)
+    end = datetime(2026, 8, 10, 10)
+    filters = dict(dt_from=start, dt_to=end, level="warning", category="tls", include_noise=False, keyword="handshake")
+    assert service.query_error_events(**filters, page=2, page_size=10) == (1, [{"id": 7}])
+    summary = service.error_summary_stats(3600, **filters)
+    assert summary["total"] == 1
+    assert summary["top_categories"] == [{"category": "tls", "hits": 1}]
+    query, summary_query = cursor.executed[0], cursor.executed[2]
+    assert query[0].split("WHERE ", 1)[1] == summary_query[0].split("WHERE ", 1)[1].strip()
+    assert query[1] == summary_query[1]
+    assert cursor.executed[1][1][-2:] == [10, 10]
 
-    assert service.query_error_events(now, now, None, None, False, None, 1, 20) == (0, [])
-    assert service.error_summary_stats(60) == {
-        "total": 0,
-        "error_count": 0,
-        "warning_count": 0,
-        "info_count": 0,
-        "noise_count": 0,
-        "top_categories": [],
-    }
-    assert service.error_summary_payload(now, now, 10)["total"] == 0
 
-
-def test_mysql_prune_only_deletes_access_and_auth_in_batches() -> None:
+def test_mysql_prune_deletes_access_errors_and_auth_in_batches() -> None:
     cursor = FakeCursor(rowcounts=[2, 1, 0, 0])
     ingestor = _ingestor(cursor)
 
@@ -157,18 +162,17 @@ def test_mysql_prune_only_deletes_access_and_auth_in_batches() -> None:
     assert "audit_auth_events" in sql
     assert "audit_raw_events" not in sql
     assert "audit_dns_events" not in sql
-    assert "audit_error_events" not in sql
+    assert "audit_error_events" in sql
     assert "audit_runtime_config_history" not in sql
 
 
-def test_mysql_schema_has_only_access_event_storage() -> None:
+def test_mysql_schema_has_access_and_error_event_storage() -> None:
     schema = (Path(__file__).parents[1] / "sql" / "schema.sql").read_text(encoding="utf-8")
     assert "CREATE TABLE IF NOT EXISTS audit_access_events" in schema
     assert "event_hash BINARY(16) NOT NULL" in schema
     assert "uniq_event_hash_time_node (event_hash, event_time, node_id)" in schema
     assert "CREATE TABLE IF NOT EXISTS audit_raw_events" not in schema
     assert "CREATE TABLE IF NOT EXISTS audit_dns_events" not in schema
-    assert "CREATE TABLE IF NOT EXISTS audit_error_events" not in schema
-    assert schema.count("KEY idx_") == 11
+    assert "CREATE TABLE IF NOT EXISTS audit_error_events" in schema
     assert "KEY idx_event_time_user" not in schema
     assert "ROW_FORMAT=DYNAMIC" in schema

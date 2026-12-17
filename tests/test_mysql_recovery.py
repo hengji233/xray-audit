@@ -9,7 +9,6 @@ import pytest
 from xray_audit import storage_manager
 from xray_audit.collector import AuditCollector
 from xray_audit.config import Settings
-from xray_audit.memory_storage import MemoryStorage
 from xray_audit.tailer import LogTailer
 
 
@@ -41,23 +40,30 @@ def test_mysql_recovery_replays_uncommitted_access_events(
     available = threading.Event()
     written = []
     write_attempts = []
-    real_create = storage_manager.create_storage_pair
 
-    class FakeMySQL(MemoryStorage):
+    class FakeMySQL:
+        def check_schema(self):
+            pass
+
+        def close(self):
+            pass
+
+        def prune_old_events(self, **kwargs):
+            return 0
+
         def ingest_events(self, events, node_id):
             assert manager.control.load_state(str(log))[1] == len(prefix)
             write_attempts.append(len(events))
             if len(write_attempts) == 1:
                 raise pymysql.err.OperationalError(2013, "connection lost during write")
             written.extend(event.access.dest_host for event in events)
-            return super().ingest_events(events, node_id)
+            return {"access": len(events)}
 
     def create(candidate):
-        if candidate.storage_backend == "memory":
-            return real_create(candidate)
+        assert candidate.storage_backend == "mysql"
         if not available.is_set():
             raise pymysql.err.OperationalError(2003, "private-connection-detail")
-        db = FakeMySQL(candidate)
+        db = FakeMySQL()
         return db, db
 
     monkeypatch.setattr(storage_manager, "MYSQL_RETRY_SECONDS", 0.02)
@@ -76,7 +82,7 @@ def test_mysql_recovery_replays_uncommitted_access_events(
         wait_until(lambda: collector.stats_snapshot()["db_write_fail_total"] > 0)
         wait_until(lambda: "MySQL retry failed" in caplog.text)
         assert manager.configured_backend == "mysql"
-        assert manager.active_settings.storage_backend == "memory"
+        assert manager.public_config()["active_backend"] is None
         assert manager.control.load_state(str(log))[1] == len(prefix)
         assert written == []
         if restart_while_unavailable:
@@ -88,7 +94,7 @@ def test_mysql_recovery_replays_uncommitted_access_events(
         wait_until(lambda: manager.control.load_state(str(log))[1] == log.stat().st_size)
         assert written == ["example1.com", "example2.com"]
         assert write_attempts == [2, 2]
-        assert manager.active_settings.storage_backend == "mysql"
+        assert manager.public_config()["active_backend"] == "mysql"
         assert "exception=OperationalError, code=2003" in caplog.text
         assert "private-connection-detail" not in caplog.text
         assert "MySQL recovered" in caplog.text

@@ -104,13 +104,10 @@ class Settings:
     admin_bootstrap_username: str
     admin_bootstrap_password: str
 
-    storage_backend: str = "memory"
+    storage_backend: str = "mysql"
     data_dir: str = ""
     control_db_path: str = ":memory:"
     control_key: str = ""
-    memory_max_access_events: int = 1000
-    memory_max_error_events: int = 200
-    memory_max_dns_events: int = 200
 
     @staticmethod
     def from_env() -> "Settings":
@@ -131,10 +128,10 @@ class Settings:
             mysql_host=os.getenv("AUDIT_MYSQL_HOST", "127.0.0.1"),
             mysql_port=int(os.getenv("AUDIT_MYSQL_PORT", "3306")),
             mysql_user=os.getenv("AUDIT_MYSQL_USER", "xray_audit"),
-            mysql_password=os.getenv("AUDIT_MYSQL_PASSWORD", "change-me"),
+            mysql_password=os.getenv("AUDIT_MYSQL_PASSWORD", ""),
             mysql_db=os.getenv("AUDIT_MYSQL_DB", "xray_audit"),
             mysql_charset=os.getenv("AUDIT_MYSQL_CHARSET", "utf8mb4"),
-            storage_backend=os.getenv("AUDIT_STORAGE_BACKEND", "memory").strip().lower(),
+            storage_backend=os.getenv("AUDIT_STORAGE_BACKEND", "mysql").strip().lower(),
             data_dir=os.getenv("AUDIT_DATA_DIR", "").strip(),
             control_db_path=os.getenv("AUDIT_CONTROL_DB_PATH", "").strip()
             or (
@@ -143,9 +140,6 @@ class Settings:
                 else ":memory:"
             ),
             control_key=os.getenv("AUDIT_CONTROL_KEY", "").strip(),
-            memory_max_access_events=int(os.getenv("AUDIT_MEMORY_MAX_ACCESS_EVENTS", "1000")),
-            memory_max_error_events=int(os.getenv("AUDIT_MEMORY_MAX_ERROR_EVENTS", "200")),
-            memory_max_dns_events=int(os.getenv("AUDIT_MEMORY_MAX_DNS_EVENTS", "200")),
             redis_url=os.getenv("AUDIT_REDIS_URL", "redis://127.0.0.1:6379/0"),
             redis_enabled=_env_bool("AUDIT_REDIS_ENABLED", False),
             api_host=os.getenv("AUDIT_API_HOST", "127.0.0.1"),

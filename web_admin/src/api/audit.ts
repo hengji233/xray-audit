@@ -25,8 +25,8 @@ export async function fetchSummary(window: string): Promise<SummaryStats> {
   return data;
 }
 
-export async function fetchErrorSummary(window: string): Promise<ErrorSummary> {
-  const { data } = await client.get<ErrorSummary>("/errors/summary", { params: { window } });
+export async function fetchErrorSummary(params: Omit<ErrorsQueryParams, "page" | "page_size">): Promise<ErrorSummary> {
+  const { data } = await client.get<ErrorSummary>("/errors/summary", { params });
   return data;
 }
 

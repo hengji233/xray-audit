@@ -1,114 +1,101 @@
 <template>
   <div>
-    <h1 class="page-title">Errors</h1>
+    <h1 class="page-title">错误日志</h1>
     <el-card class="page-card">
-      <el-alert
-        class="persistence-notice"
-        :title="errorsPersistent ? 'Recent errors are persistent' : 'Recent errors are non-persistent'"
-        :description="errorsPersistent ? 'Error history is retained by the active storage backend.' : 'These errors are kept in memory only and are lost when the service restarts.'"
-        type="info"
-        :closable="false"
-        show-icon
-      />
+      <el-alert v-if="queryError" :title="queryError" type="error" :closable="false" show-icon />
       <div class="toolbar">
-        <el-date-picker
-          v-model="timeRange"
-          type="datetimerange"
-          value-format="YYYY-MM-DDTHH:mm:ss"
-          range-separator="to"
-          start-placeholder="From"
-          end-placeholder="To"
-        />
-        <el-select v-model="filters.level" placeholder="Level" clearable style="width: 120px">
-          <el-option label="error" value="error" />
-          <el-option label="warning" value="warning" />
-          <el-option label="info" value="info" />
-          <el-option label="debug" value="debug" />
-          <el-option label="unknown" value="unknown" />
+        <AuditTimeRange v-model="timeRange" v-model:preset="draftHours" :use-utc="ui.useUtc" @editing="datePickerOpen = $event" />
+        <el-input v-model="filters.keyword" placeholder="关键词" clearable style="width: 220px" />
+        <el-button type="primary" :loading="loading" @click="search">查询</el-button>
+      </div>
+      <div v-if="showFilters" id="error-filters" class="toolbar advanced-filters">
+        <el-select v-model="filters.level" placeholder="级别" clearable style="width: 120px">
+          <el-option label="错误" value="error" />
+          <el-option label="警告" value="warning" />
+          <el-option label="信息" value="info" />
+          <el-option label="调试" value="debug" />
+          <el-option label="未知" value="unknown" />
         </el-select>
-        <el-input v-model="filters.category" placeholder="Category" clearable style="width: 180px" />
-        <el-input v-model="filters.keyword" placeholder="Keyword" clearable style="width: 220px" />
-        <el-switch v-model="filters.includeNoise" inline-prompt active-text="Noise" inactive-text="No Noise" />
+        <el-input v-model="filters.category" placeholder="类别" clearable style="width: 180px" />
+        <el-switch v-model="filters.includeNoise" inline-prompt active-text="噪声" inactive-text="隐藏噪声" />
       </div>
 
       <div class="toolbar">
-        <el-button type="primary" :loading="loading" @click="search">Search</el-button>
-        <el-button @click="resetFilters">Reset</el-button>
-        <el-button @click="exportCsv">Export CSV</el-button>
-        <el-switch v-model="autoRefresh" inline-prompt active-text="Auto 15s" inactive-text="Manual" />
+        <el-button :aria-expanded="showFilters" aria-controls="error-filters" @click="showFilters = !showFilters">
+          {{ showFilters ? "收起筛选" : "更多筛选" }}{{ advancedFilterCount ? ` (${advancedFilterCount})` : "" }}
+        </el-button>
+        <el-button @click="resetFilters">重置</el-button>
+        <el-button :disabled="loading || !loadedPage || !rows.length" @click="exportCsv">导出 CSV</el-button>
+        <el-switch v-model="autoRefresh" inline-prompt active-text="每 15 秒刷新" inactive-text="手动刷新" />
+        <span v-if="autoRefresh && page > 1" class="pagination-note">查看后续页时暂停自动刷新</span>
       </div>
 
       <div class="metric-grid">
         <div class="metric-item">
-          <div class="metric-label">Total</div>
+          <div class="metric-label">总数</div>
           <div class="metric-value">{{ summary.total }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">Error</div>
+          <div class="metric-label">错误</div>
           <div class="metric-value">{{ summary.error_count }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">Warning</div>
+          <div class="metric-label">警告</div>
           <div class="metric-value">{{ summary.warning_count }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">Info</div>
+          <div class="metric-label">信息</div>
           <div class="metric-value">{{ summary.info_count }}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">Noise</div>
+          <div class="metric-label">噪声</div>
           <div class="metric-value">{{ summary.noise_count }}</div>
         </div>
       </div>
 
       <div class="section-gap">
-        <v-chart :option="categoryChartOption" style="height: 320px" autoresize />
-      </div>
-
-      <div class="section-gap">
-        <el-table :data="rows" border size="small" height="520">
-          <el-table-column label="Time" min-width="170">
+        <el-table :data="rows" v-loading="loading" size="small" max-height="clamp(200px, calc(100dvh - 440px), 510px)" class="audit-table">
+          <el-table-column type="expand" width="36">
+            <template #default="{ row }">
+              <dl class="row-details">
+                <div><dt>消息</dt><dd>{{ row.message }}</dd></div>
+                <div><dt>组件</dt><dd>{{ row.component || "—" }}</dd></div>
+                <div><dt>来源</dt><dd>{{ row.src || "—" }}</dd></div>
+                <div><dt>目标</dt><dd>{{ row.dest_raw || "—" }}</dd></div>
+                <div><dt>会话</dt><dd>{{ row.session_id ?? "—" }}</dd></div>
+                <div><dt>噪声</dt><dd>{{ row.is_noise ? "是" : "否" }}</dd></div>
+                <div><dt>节点</dt><dd>{{ row.node_id || "—" }}</dd></div>
+              </dl>
+            </template>
+          </el-table-column>
+          <el-table-column label="时间" width="158" class-name="numeric">
             <template #default="{ row }">{{ formatDateTime(row.event_time, ui.useUtc) }}</template>
           </el-table-column>
-          <el-table-column label="Level" width="110">
+          <el-table-column label="级别" width="94">
             <template #default="{ row }">
-              <el-tag :type="levelTagType(row.level)" effect="light">{{ row.level }}</el-tag>
+              <el-tag :type="levelTagType(row.level)" size="small" effect="plain">{{ eventLabel(row.level) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="category" label="Category" min-width="160" />
-          <el-table-column prop="component" label="Component" min-width="220" show-overflow-tooltip />
-          <el-table-column prop="message" label="Message" min-width="360" show-overflow-tooltip />
-          <el-table-column prop="src" label="Source" min-width="160" show-overflow-tooltip />
-          <el-table-column prop="dest_raw" label="Dest Raw" min-width="220" show-overflow-tooltip />
-          <el-table-column prop="session_id" label="Session" width="120" />
-          <el-table-column label="Noise" width="90">
-            <template #default="{ row }">
-              <el-tag size="small" :type="Boolean(row.is_noise) ? 'info' : 'success'">
-                {{ Boolean(row.is_noise) ? "yes" : "no" }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="node_id" label="Node" min-width="120" />
+          <el-table-column prop="category" label="类别" min-width="108" show-overflow-tooltip />
+          <el-table-column prop="message" label="消息" min-width="200" show-overflow-tooltip />
         </el-table>
       </div>
 
-      <div class="section-gap">
-        <el-pagination
-          background
-          layout="total, sizes, prev, pager, next"
-          :total="total"
-          :page-size="pageSize"
-          :current-page="page"
-          :page-sizes="[20, 50, 100, 200]"
-          @update:page-size="onPageSizeChange"
-          @update:current-page="onPageChange"
-        />
-      </div>
+      <ResultPagination :total="total" :page="page" :page-size="pageSize"
+        @page="onPageChange" @size="onPageSizeChange" />
+    </el-card>
+    <el-card v-if="summary.top_categories.length" class="page-card section-gap">
+      <template #header>错误类别</template>
+      <v-chart :option="categoryChartOption" style="height: 260px" autoresize />
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
+import AuditTimeRange from "@/components/AuditTimeRange.vue";
+import ResultPagination from "@/components/ResultPagination.vue";
+import { eventLabel } from "@/utils/labels";
+import { apiErrorMessage } from "@/api/client";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
@@ -121,16 +108,15 @@ import { useUiStore } from "@/stores/ui";
 import type { ErrorEventRow, ErrorSummary } from "@/types";
 import {
   formatDateTime,
-  getPickerRange,
-  pickerRangeDurationSeconds,
-  pickerRangeToUtcIso,
-  shiftPickerRangeToNow,
+  getRangeIso,
+  isValidRange,
 } from "@/utils/time";
 
 use([CanvasRenderer, BarChart, GridComponent, TooltipComponent]);
 
 const ui = useUiStore();
-const timeRange = ref<[string, string]>(getPickerRange(1));
+const timeRange = ref<[string, string]>(getRangeIso(1));
+const draftHours = ref<number | undefined>(1);
 
 const filters = reactive({
   level: "",
@@ -140,7 +126,7 @@ const filters = reactive({
 });
 
 const rows = ref<ErrorEventRow[]>([]);
-const summary = ref<ErrorSummary>({
+const emptySummary = (): ErrorSummary => ({
   window: "1h",
   total: 0,
   error_count: 0,
@@ -149,6 +135,7 @@ const summary = ref<ErrorSummary>({
   noise_count: 0,
   top_categories: [],
 });
+const summary = ref(emptySummary());
 const loading = ref(false);
 const autoRefresh = ref(false);
 const total = ref(0);
@@ -156,26 +143,31 @@ const page = ref(1);
 const pageSize = ref(50);
 let timer: number | undefined;
 let requestId = 0;
+const datePickerOpen = ref(false);
+const loadedPage = ref<number>();
+const queryError = ref("");
 let submittedRange = timeRange.value;
 let submittedFilters = { ...filters };
-const defaultWindowSeconds = 3600;
-const errorsPersistent = ref(false);
+const showFilters = ref(false);
+const advancedFilterCount = computed(() => Number(Boolean(filters.level)) + Number(Boolean(filters.category)) + Number(filters.includeNoise));
+let appliedHours: number | undefined = 1;
 
 const categoryChartOption = computed(() => ({
   backgroundColor: "transparent",
   tooltip: { trigger: "axis" },
-  grid: { left: 80, right: 20, top: 20, bottom: 40 },
+  grid: { left: 12, right: 20, top: 20, bottom: 16, containLabel: true },
   xAxis: {
     type: "value",
     axisLabel: { color: "#476275" },
   },
   yAxis: {
     type: "category",
-    data: summary.value.top_categories.map((x) => x.category || "unknown"),
+    data: summary.value.top_categories.map((x) => x.category || "未知"),
     axisLabel: { color: "#29485c", width: 220, overflow: "truncate" },
   },
   series: [
     {
+      name: "匹配条数",
       type: "bar",
       data: summary.value.top_categories.map((x) => x.hits),
       itemStyle: {
@@ -187,62 +179,73 @@ const categoryChartOption = computed(() => ({
   ],
 }));
 
-function summaryWindowFromRange(): string {
-  if (!submittedRange || submittedRange.length !== 2) {
-    return "1h";
-  }
-  const seconds = pickerRangeDurationSeconds(submittedRange, defaultWindowSeconds);
-  return `${seconds}s`;
-}
-
 async function loadData(alignRangeToNow = false) {
   if (alignRangeToNow) {
-    if (loading.value) return;
-    submittedRange = shiftPickerRangeToNow(submittedRange, defaultWindowSeconds);
-    timeRange.value = submittedRange;
+    if (loading.value || page.value !== 1 || datePickerOpen.value) return;
+    if (timeRange.value[0] !== submittedRange[0] || timeRange.value[1] !== submittedRange[1]) return;
+    if (appliedHours !== undefined) {
+      submittedRange = getRangeIso(appliedHours);
+      timeRange.value = [...submittedRange];
+    }
   }
   const id = ++requestId;
   loading.value = true;
+  queryError.value = "";
+  loadedPage.value = undefined;
+  const requestedPage = page.value;
   try {
-    const [from, to] = pickerRangeToUtcIso(submittedRange);
+    const [from, to] = submittedRange;
+    const criteria = {
+      from,
+      to,
+      level: submittedFilters.level || undefined,
+      category: submittedFilters.category || undefined,
+      keyword: submittedFilters.keyword || undefined,
+      include_noise: submittedFilters.includeNoise,
+    };
     const [queryData, summaryData] = await Promise.all([
-      queryErrors({
-        from,
-        to,
-        page: page.value,
-        page_size: pageSize.value,
-        level: submittedFilters.level || undefined,
-        category: submittedFilters.category || undefined,
-        keyword: submittedFilters.keyword || undefined,
-        include_noise: submittedFilters.includeNoise,
-      }),
-      fetchErrorSummary(summaryWindowFromRange()),
+      queryErrors({ ...criteria, page: requestedPage, page_size: pageSize.value }),
+      fetchErrorSummary(criteria),
     ]);
     if (id !== requestId) return;
+    const lastPage = Math.max(1, Math.ceil(queryData.total / pageSize.value));
+    if (page.value > lastPage) {
+      page.value = lastPage;
+      void loadData();
+      return;
+    }
+    loadedPage.value = requestedPage;
     rows.value = queryData.items;
     total.value = queryData.total;
     summary.value = summaryData;
-    errorsPersistent.value = queryData.persistent ?? summaryData.persistent ?? false;
   } catch (error) {
-    if (id === requestId) ElMessage.error("Failed to query errors");
+    if (id === requestId) {
+      queryError.value = apiErrorMessage(error, "查询错误日志失败");
+      rows.value = [];
+      total.value = 0;
+      page.value = 1;
+      summary.value = emptySummary();
+    }
   } finally {
     if (id === requestId) loading.value = false;
   }
 }
 
 function search() {
-  if (!timeRange.value || timeRange.value.length !== 2) {
-    ElMessage.error("Time range is required");
+  if (!isValidRange(timeRange.value)) {
+    ElMessage.error("请选择有效的起止时间。开始时间不能晚于结束时间。");
     return;
   }
   submittedRange = [...timeRange.value];
   submittedFilters = { ...filters };
+  appliedHours = draftHours.value;
   page.value = 1;
   loadData();
 }
 
 function resetFilters() {
-  timeRange.value = getPickerRange(1);
+  timeRange.value = getRangeIso(1);
+  draftHours.value = 1;
   filters.level = "";
   filters.category = "";
   filters.keyword = "";
@@ -252,11 +255,13 @@ function resetFilters() {
 }
 
 function onPageChange(nextPage: number) {
+  if (nextPage === page.value) return;
   page.value = nextPage;
   loadData();
 }
 
 function onPageSizeChange(nextSize: number) {
+  if (nextSize === pageSize.value) return;
   pageSize.value = nextSize;
   page.value = 1;
   loadData();
@@ -277,6 +282,7 @@ function levelTagType(level: string): "danger" | "warning" | "info" | "" {
 }
 
 function exportCsv() {
+  if (loading.value || !loadedPage.value || !rows.value.length) return;
   const columns = [
     "event_time",
     "level",
@@ -302,7 +308,7 @@ function exportCsv() {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `xray-errors-page-${page.value}.csv`;
+  anchor.download = `xray-errors-page-${loadedPage.value}.csv`;
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);

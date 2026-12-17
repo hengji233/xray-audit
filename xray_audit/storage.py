@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import pymysql
@@ -24,6 +24,7 @@ class MySQLFactory:
             password=self.settings.mysql_password,
             database=self.settings.mysql_db,
             charset=self.settings.mysql_charset,
+            connect_timeout=3,
             autocommit=False,
             cursorclass=pymysql.cursors.DictCursor,
         )
@@ -123,7 +124,35 @@ class MySQLIngestor:
         return {"raw": 0, "access": len(access_events), "dns": 0}
 
     def ingest_error_events(self, events: List[ParsedErrorEvent], node_id: str) -> int:
-        return 0
+        if not events:
+            return 0
+        self._ensure_conn()
+        try:
+            with self.conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO audit_error_events(
+                        event_time, level, session_id, component, message, src, dest_raw,
+                        dest_host, dest_port, category, signature_hash, is_noise,
+                        raw_line, raw_hash, node_id, ingested_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, UTC_TIMESTAMP(6))
+                    ON DUPLICATE KEY UPDATE id=id
+                    """,
+                    [
+                        (
+                            ev.event_time, ev.level, ev.session_id, ev.component[:191],
+                            ev.message, ev.src[:255], ev.dest_raw[:512], ev.dest_host[:191],
+                            ev.dest_port, ev.category, ev.signature_hash, ev.is_noise,
+                            ev.raw_line, ev.raw_hash, node_id,
+                        )
+                        for ev in events
+                    ],
+                )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return len(events)
 
     def prune_old_events(self, retention_days: int, delete_batch_size: int) -> int:
         if retention_days <= 0 or delete_batch_size <= 0:
@@ -132,7 +161,7 @@ class MySQLIngestor:
         self._ensure_conn()
         total_deleted = 0
 
-        for table in ("audit_access_events", "audit_auth_events"):
+        for table in ("audit_access_events", "audit_error_events", "audit_auth_events"):
             while True:
                 try:
                     with self.conn.cursor() as cur:
@@ -176,6 +205,11 @@ class AuditQueryService:
             yield conn
         finally:
             conn.close()
+
+    def check_schema(self) -> None:
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM audit_access_events LIMIT 0")
+            cur.execute("SELECT id FROM audit_error_events LIMIT 0")
 
     def collector_state(self, file_path: str) -> Optional[Dict[str, Any]]:
         with self._conn() as conn, conn.cursor() as cur:
@@ -485,7 +519,7 @@ class AuditQueryService:
                   AND user_email <> ''
                   AND user_email <> 'unknown'
                 GROUP BY user_email
-                ORDER BY last_seen DESC
+                ORDER BY last_seen DESC, user_email ASC
                 LIMIT %s OFFSET %s
                 """,
                 (dt_from, dt_to, page_size, offset),
@@ -535,27 +569,109 @@ class AuditQueryService:
         page: int,
         page_size: int,
     ) -> Tuple[int, List[Dict[str, Any]]]:
-        return 0, []
+        where, params = self._error_filters(dt_from, dt_to, level, category, include_noise, keyword)
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT COUNT(*) AS total FROM audit_error_events WHERE {where}", params)
+            total = int(cur.fetchone()["total"])
+            cur.execute(
+                f"""
+                SELECT id, event_time, level, session_id, component, message, src, dest_raw,
+                       dest_host, dest_port, category, signature_hash, is_noise, node_id
+                FROM audit_error_events WHERE {where}
+                ORDER BY event_time DESC, id DESC LIMIT %s OFFSET %s
+                """,
+                [*params, page_size, (page - 1) * page_size],
+            )
+            return total, list(cur.fetchall())
 
-    def error_summary_stats(self, window_seconds: int) -> Dict[str, Any]:
-        return {
-            "total": 0,
-            "error_count": 0,
-            "warning_count": 0,
-            "info_count": 0,
-            "noise_count": 0,
-            "top_categories": [],
-        }
+    @staticmethod
+    def _error_filters(
+        dt_from: datetime,
+        dt_to: datetime,
+        level: str | None,
+        category: str | None,
+        include_noise: bool,
+        keyword: str | None,
+    ) -> tuple[str, list[Any]]:
+        conditions = ["event_time >= %s", "event_time <= %s"]
+        params: list[Any] = [dt_from, dt_to]
+        if level:
+            conditions.append("level = %s")
+            params.append(level)
+        if category:
+            conditions.append("category = %s")
+            params.append(category)
+        if not include_noise:
+            conditions.append("is_noise = 0")
+        if keyword and keyword.strip():
+            fields = ("component", "message", "src", "dest_raw")
+            conditions.append("(" + " OR ".join(f"LOCATE(LOWER(%s), LOWER({field})) > 0" for field in fields) + ")")
+            params.extend([keyword.strip()] * len(fields))
+        return " AND ".join(conditions), params
+
+    def error_summary_stats(
+        self,
+        window_seconds: int,
+        *,
+        dt_from: datetime | None = None,
+        dt_to: datetime | None = None,
+        level: str | None = None,
+        category: str | None = None,
+        include_noise: bool = True,
+        keyword: str | None = None,
+    ) -> Dict[str, Any]:
+        dt_to = dt_to if dt_to is not None else datetime.utcnow()
+        dt_from = dt_from if dt_from is not None else dt_to - timedelta(seconds=window_seconds)
+        where, params = self._error_filters(dt_from, dt_to, level, category, include_noise, keyword)
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT COUNT(*) AS total, COUNT(CASE WHEN level='error' THEN 1 END) AS error_count,
+                       COUNT(CASE WHEN level='warning' THEN 1 END) AS warning_count,
+                       COUNT(CASE WHEN level='info' THEN 1 END) AS info_count,
+                       COUNT(CASE WHEN is_noise=1 THEN 1 END) AS noise_count
+                FROM audit_error_events WHERE {where}
+                """,
+                params,
+            )
+            stats = cur.fetchone()
+            cur.execute(
+                f"""SELECT category, COUNT(*) AS hits FROM audit_error_events WHERE {where}
+                    GROUP BY category ORDER BY hits DESC, category LIMIT 10""",
+                params,
+            )
+            return {**stats, "top_categories": list(cur.fetchall())}
 
     def error_summary_payload(self, dt_from: datetime, dt_to: datetime, max_items: int) -> Dict[str, Any]:
-        return {
-            "from": dt_from,
-            "to": dt_to,
-            "total": 0,
-            "level_category": [],
-            "top_signatures": [],
-            "recent_examples": [],
-        }
+        params = (dt_from, dt_to, max_items)
+        where = "event_time > %s AND event_time <= %s"
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT COUNT(*) AS total FROM audit_error_events WHERE {where}", params[:2])
+            total = int(cur.fetchone()["total"])
+            cur.execute(
+                f"""SELECT level, category, COUNT(*) AS hits FROM audit_error_events WHERE {where}
+                    GROUP BY level, category ORDER BY hits DESC, level, category LIMIT %s""",
+                params,
+            )
+            level_category = list(cur.fetchall())
+            cur.execute(
+                f"""SELECT category, signature_hash, COUNT(*) AS hits, MAX(event_time) AS latest_time,
+                           MIN(level) AS min_level, MAX(level) AS max_level, MIN(component) AS component,
+                           MIN(message) AS sample_message
+                    FROM audit_error_events WHERE {where} GROUP BY category, signature_hash
+                    ORDER BY hits DESC, category, signature_hash LIMIT %s""",
+                params,
+            )
+            top_signatures = list(cur.fetchall())
+            cur.execute(
+                f"""SELECT event_time, level, category, component, message, src, dest_raw
+                    FROM audit_error_events WHERE {where} ORDER BY event_time DESC, id DESC LIMIT %s""",
+                params,
+            )
+            return {
+                "from": dt_from, "to": dt_to, "total": total, "level_category": level_category,
+                "top_signatures": top_signatures, "recent_examples": list(cur.fetchall()),
+            }
 
     def job_state_get(self, key: str) -> Optional[str]:
         with self._conn() as conn, conn.cursor() as cur:

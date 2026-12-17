@@ -1,78 +1,59 @@
 <template>
   <div>
-    <h1 class="page-title">Events</h1>
+    <h1 class="page-title">访问事件</h1>
     <el-card class="page-card">
+      <el-alert v-if="queryError" :title="queryError" type="error" :closable="false" show-icon />
       <div class="toolbar">
-        <el-date-picker
-          v-model="timeRange"
-          type="datetimerange"
-          value-format="YYYY-MM-DDTHH:mm:ss"
-          range-separator="to"
-          start-placeholder="From"
-          end-placeholder="To"
-        />
-        <el-input v-model="filters.email" placeholder="Email" clearable style="width: 180px" />
-        <el-input v-model="filters.destHost" placeholder="Domain contains" clearable style="width: 180px" />
-        <el-select v-model="filters.status" placeholder="Status" clearable style="width: 120px">
-          <el-option label="accepted" value="accepted" />
-          <el-option label="rejected" value="rejected" />
+        <AuditTimeRange v-model="timeRange" v-model:preset="draftHours" :use-utc="ui.useUtc" @editing="datePickerOpen = $event" />
+        <el-input v-model="filters.email" placeholder="用户标识" clearable style="width: 180px" />
+        <el-input v-model="filters.destHost" placeholder="域名包含" clearable style="width: 180px" />
+        <el-button type="primary" :loading="loading" @click="search">查询</el-button>
+      </div>
+      <div v-if="showFilters" id="event-filters" class="toolbar advanced-filters">
+        <el-select v-model="filters.status" placeholder="状态" clearable style="width: 120px">
+          <el-option label="已接受" value="accepted" />
+          <el-option label="已拒绝" value="rejected" />
         </el-select>
-        <el-input v-model="filters.detour" placeholder="Detour contains" clearable style="width: 180px" />
-        <el-select v-model="filters.isDomain" placeholder="Domain only" clearable style="width: 120px">
-          <el-option label="Yes" :value="true" />
-          <el-option label="No" :value="false" />
+        <el-input v-model="filters.detour" placeholder="路由包含" clearable style="width: 180px" />
+        <el-select v-model="filters.isDomain" placeholder="目标类型" clearable style="width: 120px">
+          <el-option label="域名" :value="true" />
+          <el-option label="非域名" :value="false" />
         </el-select>
       </div>
       <div class="toolbar">
-        <el-button type="primary" :loading="loading" @click="search">Search</el-button>
-        <el-button @click="resetFilters">Reset</el-button>
-        <el-button @click="exportCsv">Export CSV</el-button>
-        <el-switch v-model="autoRefresh" inline-prompt active-text="Auto 15s" inactive-text="Manual" />
+        <el-button :aria-expanded="showFilters" aria-controls="event-filters" @click="showFilters = !showFilters">
+          {{ showFilters ? "收起筛选" : "更多筛选" }}{{ advancedFilterCount ? ` (${advancedFilterCount})` : "" }}
+        </el-button>
+        <el-button @click="resetFilters">重置</el-button>
+        <el-button :disabled="loading || !loadedPage || !rows.length" @click="exportCsv">导出 CSV</el-button>
+        <el-switch v-model="autoRefresh" inline-prompt active-text="每 15 秒刷新" inactive-text="手动刷新" />
+        <span v-if="autoRefresh && page > 1" class="pagination-note">查看后续页时暂停自动刷新</span>
       </div>
 
-      <el-table :data="rows" border size="small" height="520">
-        <el-table-column label="Time" min-width="170">
-          <template #default="{ row }">{{ formatDateTime(row.event_time, ui.useUtc) }}</template>
-        </el-table-column>
-        <el-table-column prop="user_email" label="Email" min-width="180" />
-        <el-table-column prop="src" label="Source" min-width="160" />
-        <el-table-column label="Source Geo" min-width="220">
-          <template #default="{ row }">{{ geoForRow(row) }}</template>
-        </el-table-column>
-        <el-table-column prop="dest_host" label="Domain/Host" min-width="200" />
-        <el-table-column prop="dest_port" label="Port" width="90" />
-        <el-table-column prop="protocol" label="Protocol" width="110" />
-        <el-table-column prop="status" label="Status" width="100" />
-        <el-table-column prop="detour" label="Detour" min-width="220" />
-      </el-table>
+      <AccessEventTable :rows="rows" :loading="loading" :use-utc="ui.useUtc" :geo-for-row="geoForRow" show-user />
 
-      <div class="section-gap">
-        <el-pagination
-          background
-          layout="total, sizes, prev, pager, next"
-          :total="total"
-          :page-size="pageSize"
-          :current-page="page"
-          :page-sizes="[20, 50, 100, 200]"
-          @update:page-size="onPageSizeChange"
-          @update:current-page="onPageChange"
-        />
-      </div>
+      <ResultPagination :total="total" :page="page" :page-size="pageSize"
+        @page="onPageChange" @size="onPageSizeChange" />
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import AuditTimeRange from "@/components/AuditTimeRange.vue";
+import ResultPagination from "@/components/ResultPagination.vue";
+import AccessEventTable from "@/components/AccessEventTable.vue";
+import { apiErrorMessage } from "@/api/client";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { geoipBatch, queryEvents } from "@/api/audit";
 import type { AccessEventRow } from "@/types";
 import { useUiStore } from "@/stores/ui";
 import { parseSourceIp } from "@/utils/net";
-import { formatDateTime, getPickerRange, pickerRangeToUtcIso, shiftPickerRangeToNow } from "@/utils/time";
+import { getRangeIso, isValidRange } from "@/utils/time";
 
 const ui = useUiStore();
-const timeRange = ref<[string, string]>(getPickerRange(1));
+const timeRange = ref<[string, string]>(getRangeIso(1));
+const draftHours = ref<number | undefined>(1);
 
 const filters = reactive({
   email: "",
@@ -90,24 +71,35 @@ const pageSize = ref(50);
 const geoMap = ref<Record<string, string>>({});
 let timer: number | undefined;
 let requestId = 0;
+const datePickerOpen = ref(false);
+const loadedPage = ref<number>();
+const queryError = ref("");
 let submittedRange = timeRange.value;
 let submittedFilters = { ...filters };
-const defaultWindowSeconds = 3600;
+const showFilters = ref(false);
+const advancedFilterCount = computed(() => Number(Boolean(filters.status)) + Number(Boolean(filters.detour)) + Number(typeof filters.isDomain === "boolean"));
+let appliedHours: number | undefined = 1;
 
 async function fetchRows(alignRangeToNow = false) {
   if (alignRangeToNow) {
-    if (loading.value) return;
-    submittedRange = shiftPickerRangeToNow(submittedRange, defaultWindowSeconds);
-    timeRange.value = submittedRange;
+    if (loading.value || page.value !== 1 || datePickerOpen.value) return;
+    if (timeRange.value[0] !== submittedRange[0] || timeRange.value[1] !== submittedRange[1]) return;
+    if (appliedHours !== undefined) {
+      submittedRange = getRangeIso(appliedHours);
+      timeRange.value = [...submittedRange];
+    }
   }
   const id = ++requestId;
   loading.value = true;
+  queryError.value = "";
+  loadedPage.value = undefined;
+  const requestedPage = page.value;
   try {
-    const [from, to] = pickerRangeToUtcIso(submittedRange);
+    const [from, to] = submittedRange;
     const data = await queryEvents({
       from,
       to,
-      page: page.value,
+      page: requestedPage,
       page_size: pageSize.value,
       email: submittedFilters.email || undefined,
       dest_host: submittedFilters.destHost || undefined,
@@ -116,30 +108,44 @@ async function fetchRows(alignRangeToNow = false) {
       is_domain: submittedFilters.isDomain,
     });
     if (id !== requestId) return;
+    const lastPage = Math.max(1, Math.ceil(data.total / pageSize.value));
+    if (page.value > lastPage) {
+      page.value = lastPage;
+      void fetchRows();
+      return;
+    }
+    loadedPage.value = requestedPage;
     rows.value = data.items;
     geoMap.value = {};
     total.value = data.total;
-    await hydrateGeo(data.items, id);
+    void hydrateGeo(data.items, id);
   } catch (error) {
-    if (id === requestId) ElMessage.error("Failed to query events");
+    if (id === requestId) {
+      queryError.value = apiErrorMessage(error, "查询访问事件失败");
+      rows.value = [];
+      total.value = 0;
+      page.value = 1;
+    }
   } finally {
     if (id === requestId) loading.value = false;
   }
 }
 
 function search() {
-  if (!timeRange.value || timeRange.value.length !== 2) {
-    ElMessage.error("Time range is required");
+  if (!isValidRange(timeRange.value)) {
+    ElMessage.error("请选择有效的起止时间。开始时间不能晚于结束时间。");
     return;
   }
   submittedRange = [...timeRange.value];
   submittedFilters = { ...filters };
+  appliedHours = draftHours.value;
   page.value = 1;
   fetchRows();
 }
 
 function resetFilters() {
-  timeRange.value = getPickerRange(1);
+  timeRange.value = getRangeIso(1);
+  draftHours.value = 1;
   filters.email = "";
   filters.destHost = "";
   filters.status = "";
@@ -149,17 +155,20 @@ function resetFilters() {
 }
 
 function onPageChange(nextPage: number) {
+  if (nextPage === page.value) return;
   page.value = nextPage;
   fetchRows();
 }
 
 function onPageSizeChange(nextSize: number) {
+  if (nextSize === pageSize.value) return;
   pageSize.value = nextSize;
   page.value = 1;
   fetchRows();
 }
 
 function exportCsv() {
+  if (loading.value || !loadedPage.value || !rows.value.length) return;
   const columns = [
     "event_time",
     "user_email",
@@ -185,7 +194,7 @@ function exportCsv() {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `xray-events-page-${page.value}.csv`;
+  anchor.download = `xray-events-page-${loadedPage.value}.csv`;
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
@@ -202,7 +211,7 @@ async function hydrateGeo(items: AccessEventRow[], id: number) {
     const geo = await geoipBatch(ips);
     const mapped: Record<string, string> = {};
     for (const [ip, item] of Object.entries(geo)) {
-      mapped[ip] = item.label || item.addr || "unknown";
+      mapped[ip] = item.label || item.addr || "未知";
     }
     if (id === requestId) geoMap.value = mapped;
   } catch (error) {

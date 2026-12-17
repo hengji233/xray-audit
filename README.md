@@ -8,7 +8,7 @@ This repository is designed to be published independently from Xray-core. It con
 
 - Tails Xray access/error logs
 - Parses access, DNS, and error events
-- Stores structured events in memory by default, or in explicitly configured MySQL storage
+- Stores parsed access and error events in MySQL
 - Caches realtime aggregates in Redis
 - Serves APIs and Vue3 admin dashboard with FastAPI
 
@@ -34,14 +34,14 @@ sudo bash install.sh --version v0.2.0 --unattended
 
 The installer verifies the wheel against release `SHA256SUMS`, installs under
 `/opt/xray-audit/releases/<version>`, atomically updates `/opt/xray-audit/current`, generates secrets,
-and runs a health check. It defaults to `memory`, disables Redis, and neither
-installs nor initializes SQL. See [installation architecture](docs/INSTALLATION_ARCHITECTURE.md),
+and runs a health check. MySQL must be provisioned and initialized separately. Redis is disabled by default. See [installation architecture](docs/INSTALLATION_ARCHITECTURE.md),
 [updates](docs/UPDATE_ARCHITECTURE.md), [storage modes](docs/STORAGE_MODES.md),
 and [secure configuration](docs/SECURE_CONFIGURATION.md).
 
-Memory mode is process-local and bounded. Authentication, runtime settings, and
-encrypted storage connection settings persist in the local control database;
-audit events are discarded on restart until MySQL is activated.
+For a fresh host, install with `--no-start`, set the MySQL connection in
+`/etc/xray-audit/xray-audit.env`, apply `sql/schema.sql` as a database operator,
+and start `xray-audit-api.service`. On an existing MySQL deployment, apply
+`sql/schema.sql` before upgrading to add the error events table.
 
 ## Quick Start (MySQL)
 
@@ -150,17 +150,13 @@ docker compose up -d
 ## Database Migrations
 
 If upgrading from a release using Cloudflare D1, follow the
-[storage transition instructions](docs/STORAGE_MODES.md#upgrading-from-d1) first.
+[storage transition instructions](docs/STORAGE_MODES.md#upgrading-from-memory-or-d1) first.
 
-Run all required migrations before app upgrade:
+For the current MySQL schema, apply the idempotent schema before upgrading.
+Older installations upgrading across schema versions should first apply their required historical migrations.
 
 ```bash
-mysql -uUSER -p DBNAME < sql/migrations/20260218_add_audit_access_indexes.sql
-mysql -uUSER -p DBNAME < sql/migrations/20260218_add_geo_cache_table.sql
-mysql -uUSER -p DBNAME < sql/migrations/20260218_add_error_and_job_state.sql
-mysql -uUSER -p DBNAME < sql/migrations/20260219_add_auth_and_runtime_config.sql
-mysql -uUSER -p DBNAME < sql/migrations/20260220_add_error_fulltext_index.sql
-mysql -uUSER -p DBNAME < sql/migrations/20260221_add_admin_force_change_flag.sql
+mysql -uUSER -p DBNAME < sql/schema.sql
 ```
 
 ## CI/CD
@@ -206,7 +202,6 @@ Compatibility is maintained using log fixtures and parser tests, not by shipping
 
 Start with [AI context](docs/AI_CONTEXT.md), then read the global/node memory
 and validate `docs/MEMORY_INDEX.json`. The persistent requirements are:
-independent Xray deployment, wheel+systemd distribution, default memory without
-SQL installation, one embedded-collector API, and atomic verified updates with
+independent Xray deployment, wheel+systemd distribution, explicit MySQL provisioning, one embedded-collector API, and atomic verified updates with
 rollback. The recovery protocol forbids recording real infrastructure
 addresses or credentials.

@@ -1,0 +1,31 @@
+export const runtimeGroups: Record<string, string> = {
+  collector: "采集器",
+  filter: "日志过滤",
+  retention: "数据保留",
+  geoip: "IP 地理位置",
+  cache: "缓存",
+};
+
+export const runtimeLabels: Record<string, { label: string; description: string }> = {
+  AUDIT_BATCH_SIZE: { label: "批次大小", description: "每次写入前暂存的最大日志条数。" },
+  AUDIT_FLUSH_INTERVAL_SECONDS: { label: "写入间隔（秒）", description: "即使批次未满，也会在此时间内尝试写入。" },
+  AUDIT_POLL_INTERVAL_SECONDS: { label: "轮询间隔（秒）", description: "没有新日志时，采集器等待的时间。" },
+  AUDIT_ERROR_MIN_LEVEL: { label: "最低错误日志级别", description: "仅采集达到此级别的错误日志。" },
+  AUDIT_ERROR_DROP_NOISE: { label: "过滤已知噪声", description: "在采集时丢弃已知噪声类别。" },
+  AUDIT_DROP_API_TO_API: { label: "过滤 API 内部流量", description: "丢弃路由恰好为 api -> api 的访问记录。" },
+  AUDIT_DROP_LOOPBACK_TRAFFIC: { label: "过滤回环流量", description: "丢弃来源或目标为回环地址的访问记录。" },
+  AUDIT_DROP_INVALID_VLESS_PROBE: { label: "过滤无效 VLESS 探测", description: "过滤因无效请求版本被拒绝的 VLESS 探测。" },
+  AUDIT_EXCLUDE_DETOURS: { label: "排除路由", description: "输入要排除的路由，以逗号分隔。" },
+  AUDIT_RETENTION_DAYS: { label: "保留天数", description: "审计表保留记录的天数上限。" },
+  AUDIT_RETENTION_CLEANUP_INTERVAL_SECONDS: { label: "清理间隔（秒）", description: "清理过期记录的间隔。" },
+  AUDIT_RETENTION_DELETE_BATCH_SIZE: { label: "清理批次大小", description: "每个 SQL 批次删除的记录数。" },
+  AUDIT_GEOIP_ENABLED: { label: "启用 GeoIP", description: "通过远程服务查询来源 IP 的地理位置。" },
+  AUDIT_GEOIP_TIMEOUT_SECONDS: { label: "GeoIP 超时（秒）", description: "GeoIP 服务 HTTP 请求的超时时间。" },
+  AUDIT_GEOIP_CACHE_TTL_HOURS: { label: "GeoIP 缓存时长（小时）", description: "IP 地理位置结果在数据库中的缓存时长。" },
+  AUDIT_GEOIP_BATCH_LIMIT: { label: "GeoIP 批量上限", description: "单次请求允许查询的最大 IP 数。" },
+  AUDIT_REDIS_ENABLED: { label: "启用 Redis", description: "使用 Redis 为实时查询提供缓存。" },
+  AUDIT_AI_SUMMARY_ENABLED: { label: "启用 AI 摘要", description: "控制 AI 摘要任务，无需重启服务。" },
+  AUDIT_AI_SUMMARY_INTERVAL_SECONDS: { label: "AI 摘要轮询间隔（秒）", description: "生成 AI 摘要任务的轮询间隔。" },
+  AUDIT_AI_SUMMARY_WINDOW_MINUTES: { label: "AI 摘要窗口（分钟）", description: "生成摘要时查询错误日志的时间范围。" },
+  AUDIT_AI_SUMMARY_MAX_ITEMS: { label: "AI 摘要最大条目数", description: "传给模型的汇总条目上限。" },
+};

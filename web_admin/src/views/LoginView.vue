@@ -1,28 +1,29 @@
 <template>
   <div class="login-wrap">
     <el-card class="login-card">
-      <div class="login-title">Xray Audit Login</div>
+      <div class="login-title">登录 Xray Audit</div>
       <el-form label-position="top">
-        <el-form-item label="Username">
+        <el-form-item label="用户名">
           <el-input v-model="username" placeholder="admin" autocomplete="username" />
         </el-form-item>
-        <el-form-item label="Password">
+        <el-form-item label="密码">
           <el-input
             v-model="password"
             type="password"
-            placeholder="Password"
+            placeholder="密码"
             autocomplete="current-password"
             show-password
             @keyup.enter="submit"
           />
         </el-form-item>
-        <el-button type="primary" :loading="loading" style="width: 100%" @click="submit">Sign In</el-button>
+        <el-button type="primary" :loading="loading" style="width: 100%" @click="submit">登录</el-button>
       </el-form>
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
+import { apiErrorMessage } from "@/api/client";
 import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -38,7 +39,7 @@ const loading = ref(false);
 
 async function submit() {
   if (!username.value.trim() || !password.value) {
-    ElMessage.error("Username and password are required");
+    ElMessage.error("请输入用户名和密码");
     return;
   }
   loading.value = true;
@@ -46,9 +47,8 @@ async function submit() {
     await auth.login(username.value.trim(), password.value);
     const redirect = String(route.query.redirect || "/");
     await router.replace(redirect.startsWith("/") ? redirect : "/");
-  } catch (error: any) {
-    const detail = String(error?.response?.data?.detail || "");
-    ElMessage.error(detail || "Login failed");
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, "登录失败"));
   } finally {
     loading.value = false;
   }
